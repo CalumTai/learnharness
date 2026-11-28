@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { SidePassage } from "@/components/use-side-thread";
+import type { SidePassage, SideThreadOpenArgs } from "@/components/use-side-thread";
 
 export type SplitRole = "unavailable" | "none" | "conversation" | "dock";
 
@@ -81,6 +81,19 @@ export function useSplitRole(): SplitRole {
 		() => splitStore().role(),
 		SERVER_ROLE,
 	);
+}
+
+/** A side-question request for the dock window. The anchor (a DOM range or
+ *  element in this window) cannot cross windows, so it is dropped. */
+export function sideOpenMessage(chatId: string, args: SideThreadOpenArgs): SplitMessage {
+	const { sourceMessageId, questionCallId, passage } = args;
+	return {
+		type: "side-open",
+		chatId,
+		...(sourceMessageId !== undefined ? { sourceMessageId } : {}),
+		...(questionCallId !== undefined ? { questionCallId } : {}),
+		...(passage !== undefined ? { passage } : {}),
+	};
 }
 
 /** The chat id of a lesson page, or null for any other route (/chat/new is not a lesson). */

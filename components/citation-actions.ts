@@ -16,12 +16,15 @@ export interface CitationEditTarget {
 }
 
 /** The toolbar's Cite button: quote the selection into the composer and
- *  open the comment editor on the new chip. */
-export function createCiteAction({ chatId, composer, openEditor }: {
+ *  open the comment editor on the new chip. With `forward` (the split
+ *  screen's conversation window, which has no composer) the link is handed
+ *  to it instead, and no editor opens here. */
+export function createCiteAction({ chatId, composer, openEditor, forward }: {
 	chatId: string;
 	/** The intended editable root: composer or the active thinking field. */
 	composer: () => HTMLElement | null;
 	openEditor: (target: CitationEditTarget) => void;
+	forward?: (link: string) => void;
 }): SelectionAction {
 	return {
 		id: "cite",
@@ -29,12 +32,13 @@ export function createCiteAction({ chatId, composer, openEditor }: {
 		ariaLabel: "Cite selection in your input",
 		icon: Quote,
 		disabledLabel: (capture) => (capture.selector.text.length > CITATION_MAX_TEXT_LENGTH ? "Shorten selection" : null),
-		visible: () => composer() !== null,
+		visible: () => forward !== undefined || composer() !== null,
 		onSelect: (capture) => {
-			const root = composer();
-			if (!root) return false;
 			const citation: TutorCitation = { version: 1, chatId, messageId: capture.messageId, ...capture.selector };
 			const link = serializeCitation(citation);
+			if (forward) { forward(link); return true; }
+			const root = composer();
+			if (!root) return false;
 			const detail: InsertCitationDetail = {
 				link,
 				onInserted: (fresh) => openEditor({ citation, link, start: fresh.start, fresh, input: root }),
@@ -47,18 +51,21 @@ export function createCiteAction({ chatId, composer, openEditor }: {
 }
 
 /** A click on a node of the presented plan map: put a plan-node chip in the
- *  composer and open the comment editor on it. False when no input is there. */
-export function commentOnPlanNode({ chatId, messageId, node, composer, openEditor }: {
+ *  composer and open the comment editor on it. False when no input is there.
+ *  With `forward` the link is handed to it instead, as for the Cite button. */
+export function commentOnPlanNode({ chatId, messageId, node, composer, openEditor, forward }: {
 	chatId: string;
 	messageId: string;
 	node: { id: string; title: string };
 	composer: () => HTMLElement | null;
 	openEditor: (target: CitationEditTarget) => void;
+	forward?: (link: string) => void;
 }): boolean {
-	const root = composer();
-	if (!root) return false;
 	const citation: PlanNodeComment = { version: 1, kind: "plan-node", chatId, messageId, nodeId: node.id, title: node.title };
 	const link = serializePlanNodeComment(citation);
+	if (forward) { forward(link); return true; }
+	const root = composer();
+	if (!root) return false;
 	const detail: InsertCitationDetail = {
 		link,
 		onInserted: (fresh) => openEditor({ citation, link, start: fresh.start, fresh, input: root }),

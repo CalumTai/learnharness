@@ -91,6 +91,7 @@ import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
 import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover } from "@/components/side-thread";
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
+import { sideOpenMessage, splitStore, useSplitRole } from "@/components/split-window";
 import { useRouter } from "next/navigation";
 import { PracticeDock } from "@/components/practice-dock";
 import { PluginProblemDock, type PluginProblemDockProps } from "./plugin-problem-dock";
@@ -157,6 +158,9 @@ const MARGIN_GAP = 16;
 const MARGIN_MIN_W = 220;
 // The dock overlay's gradient band (h-24) — part of the reserved tail.
 const GRADIENT_H = 96;
+// The transcript's tail in the split screen's conversation window: the dock
+// lives in the other window, so there is no overlay to clear.
+const SPLIT_CONVERSATION_TAIL = 24;
 // Fold thresholds (owner, scroll round 1, tuned round 3): pixel distance
 // from the bottom — position, not velocity. Leave the bottom → the box
 // folds (visual only); reach it again → it re-opens. 96 (was 64, owner
@@ -1026,9 +1030,18 @@ export function Chat({
 		document.addEventListener("focusin", remember);
 		return () => document.removeEventListener("focusin", remember);
 	}, [cycleChatFields]);
+	// SPLIT SCREEN, conversation window (decisions 3, 4, 11): the whole dock
+	// lives in the split window, so a cite or plan comment lands in ITS
+	// message box (no comment popover here: that popover edits a chip in a
+	// box this window does not have) and side questions open there.
+	const splitConversation = useSplitRole() === "conversation";
+	const forwardLink = useMemo(
+		() => (splitConversation ? (link: string) => splitStore().send({ type: "insert-link", chatId, link }) : undefined),
+		[splitConversation, chatId],
+	);
 	const citeAction = useMemo(
-		() => createCiteAction({ chatId, composer: citeInput, openEditor: setCitationEdit }),
-		[chatId, citeInput],
+		() => createCiteAction({ chatId, composer: citeInput, openEditor: setCitationEdit, forward: forwardLink }),
+		[chatId, citeInput, forwardLink],
 	);
 	// One durable companion per explanation/check, in teaching AND practice.
 	// Main requests append new raw exchanges from every thread; closing only hides the UI.
@@ -1050,6 +1063,7 @@ export function Chat({
 		});
 	}, [recording.finishFor, sideThread.state?.threadId, sideThread.close]);
 	const openSideThread = useCallback((args: SideThreadOpenArgs) => {
+		if (splitConversation) { splitStore().send(sideOpenMessage(chatId, args)); return; }
 		const navigation = ++sideNavigation.current;
 		const current = sideThread.state;
 		const source = args.sourceMessageId ?? args.passage?.sourceMessageId ?? (args.questionCallId ? nativeMessages.find((message) => message.role === "assistant" &&
@@ -1059,7 +1073,7 @@ export function Chat({
 				if (navigation === sideNavigation.current) sideThread.open(args);
 			});
 		} else sideThread.open(args);
-	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
+	}, [chatId, splitConversation, nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
 	const sideDictationFor = (id: string) => {
@@ -1089,9 +1103,11 @@ export function Chat({
 	closeSideThreadRef.current = closeSideThread;
 	const toggleQuestionThread = useCallback(() => {
 		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
-		if (sideThreadOpenRef.current) closeSideThreadRef.current();
+		// Split conversation window: no thread is shown here to close (one
+		// left open before the split stays hidden), so the shortcut forwards.
+		if (sideThreadOpenRef.current && !splitConversation) closeSideThreadRef.current();
 		else openSideThread({ anchor: { kind: "composer" }, questionCallId: pendingRef.current?.toolCallId });
-	}, [controller, openSideThread]);
+	}, [controller, openSideThread, splitConversation]);
 	useEffect(() => {
 		window.addEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 		return () => window.removeEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
@@ -2000,7 +2016,7 @@ export function Chat({
 																data={part.data as PlanBlockData}
 																onOpen={() => setPlanOpen(true)}
 																onNodeComment={commentablePlan?.messageIndex === mi && commentablePlan.partIndex === pi
-																	? (node) => { commentOnPlanNode({ chatId, messageId: m.id, node, composer: citeInput, openEditor: setCitationEdit }); }
+																	? (node) => { commentOnPlanNode({ chatId, messageId: m.id, node, composer: citeInput, openEditor: setCitationEdit, forward: forwardLink }); }
 																	: undefined}
 															/>
 														);
@@ -2093,15 +2109,18 @@ export function Chat({
 						    the overlay — the flow-space replacement for the old
 						    sticky dock. Zero only pre-measurement (the first layout
 						    effect reports before paint). */}
-						<div aria-hidden data-testid="dock-spacer" style={{ height: dockReserve }} />
+						<div aria-hidden data-testid="dock-spacer" style={{ height: splitConversation ? SPLIT_CONVERSATION_TAIL : dockReserve }} />
 				</ConversationContent>
 				{/* The dock: an overlay sibling of the scroller (the
 				    use-stick-to-bottom pattern). The scroll-down button lives
 				    INSIDE the overlay now (owner refinement round, 2026-09-24):
 				    anchored to the dock block's top edge, so it rides every
 				    height morph (typing, a question growing the band, the
-				    fold) and NEVER overlaps the composer. */}
-				<DockOverlay
+				    fold) and NEVER overlaps the composer.
+				    Split conversation window: the dock is in the split window;
+				    the same scroll-down button stays, alone at the column's
+				    bottom (its default anchor). */}
+				{splitConversation ? <ConversationScrollButton /> : <DockOverlay
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
@@ -2217,9 +2236,11 @@ export function Chat({
 						// raw side updates with this main answer.
 						send();
 					}}
-				/>
+				/>}
 				</Conversation>
-				{sideThread.state?.mode === "panel" && (
+				{/* Split conversation window: side threads open in the split
+				    window (openSideThread forwards), never here. */}
+				{!splitConversation && sideThread.state?.mode === "panel" && (
 					<SideThreadPanel>
 						<SideThreadBody
 							key={sideThread.state.threadId}
@@ -2239,7 +2260,7 @@ export function Chat({
 					</SideThreadPanel>
 				)}
 
-				{sideThread.state?.mode === "popover" && (
+				{!splitConversation && sideThread.state?.mode === "popover" && (
 					<SideThreadPopover
 						state={sideThread.state}
 						chatId={chatId}

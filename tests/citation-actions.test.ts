@@ -34,6 +34,26 @@ describe("createCiteAction", () => {
 		assert.equal(action.disabledLabel!(capture("x".repeat(8_001))), "Shorten selection");
 		assert.equal(action.disabledLabel!(capture("x")), null);
 	});
+
+	it("a forwarding cite action sends the link and opens no editor", () => {
+		const { document } = parseHTML("<html><body><div id='c'></div></body></html>");
+		const composer = document.getElementById("c")! as unknown as HTMLElement;
+		composer.addEventListener(INSERT_CITATION_EVENT, () => assert.fail("no local insert"));
+		const forwarded: string[] = [];
+		const action = createCiteAction({ chatId: "c1", composer: () => composer, openEditor: () => assert.fail("no editor"), forward: (link) => forwarded.push(link) });
+		assert.equal(action.onSelect(capture("the chain")), true);
+		assert.equal(forwarded.length, 1);
+		assert.deepEqual(parseCitationHref(forwarded[0]!.slice(forwarded[0]!.indexOf("(") + 1, -1)), { version: 1, chatId: "c1", messageId: "m9", text: "the chain", start: 0, end: 9, prefix: "", suffix: "" });
+	});
+
+	it("the forwarding cite action is visible without a composer", () => {
+		const forwarded: string[] = [];
+		const action = createCiteAction({ chatId: "c1", composer: () => null, openEditor: () => assert.fail("no editor"), forward: (link) => forwarded.push(link) });
+		assert.equal(action.visible(capture("x")), true);
+		assert.equal(action.onSelect(capture("x")), true);
+		assert.equal(forwarded.length, 1);
+		assert.equal(action.disabledLabel!(capture("x".repeat(8_001))), "Shorten selection");
+	});
 });
 
 describe("commentOnPlanNode", () => {
@@ -57,5 +77,13 @@ describe("commentOnPlanNode", () => {
 
 	it("does nothing without an input to put the chip in", () => {
 		assert.equal(commentOnPlanNode({ chatId: "c1", messageId: "m4", node: { id: "a", title: "A" }, composer: () => null, openEditor: () => assert.fail("no editor") }), false);
+	});
+
+	it("a forwarding plan comment sends the link", () => {
+		const forwarded: string[] = [];
+		const done = commentOnPlanNode({ chatId: "c1", messageId: "m4", node: { id: "roots", title: "The roots" }, composer: () => null, openEditor: () => assert.fail("no editor"), forward: (link) => forwarded.push(link) });
+		assert.equal(done, true);
+		assert.equal(forwarded.length, 1);
+		assert.deepEqual(parsePlanNodeHref(forwarded[0]!.slice(forwarded[0]!.indexOf("(") + 1, -1)), { version: 1, kind: "plan-node", chatId: "c1", messageId: "m4", nodeId: "roots", title: "The roots" });
 	});
 });
