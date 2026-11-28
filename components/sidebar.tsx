@@ -63,7 +63,7 @@ const STORAGE_KEY = "lh:sidebar-open";
 import type { ChatGPTControlBridge, NativeSubscriptionControlBridge } from "@/src/core";
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
-import type { SplitMessage, SplitRole } from "@/components/split-window";
+import { dockPath, splitLessonId, splitStore, useSplitRole, type SplitMessage, type SplitRole } from "@/components/split-window";
 const SIDEBAR_AUTOCLOSE = 928;
 
 // Module scope, guarded for SSR (the server has no navigator).
@@ -1296,6 +1296,26 @@ function SessionsSidebar() {
 	return detached ? null : <SessionsSidebarBody />;
 }
 
+/** Keeps the two split windows on one lesson: the conversation window announces its route, the dock window follows. */
+function SplitFollower() {
+	const role = useSplitRole();
+	const pathname = usePathname();
+	const router = useRouter();
+	useEffect(() => {
+		if (role !== "conversation") return;
+		splitStore().send({ type: "lesson", chatId: splitLessonId(pathname) });
+	}, [role, pathname]);
+	useEffect(() => {
+		if (role !== "dock") return;
+		return splitStore().onMessage((message) => {
+			if (message.type !== "lesson") return;
+			const next = dockPath(message.chatId);
+			if (next !== `${window.location.pathname}${window.location.search}`) router.replace(next);
+		});
+	}, [role, router]);
+	return null;
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 	const pathname = usePathname();
@@ -1311,6 +1331,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 				<KeyboardShortcuts />
 				<PluginWidgets />
 				<StartupMessage />
+				<SplitFollower />
 			</SettingsDialogProvider></InteractionLayersProvider>
 		</HostContentRootContext.Provider>
 		</HostRouteLifetimeProvider>
