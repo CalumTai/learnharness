@@ -1,0 +1,94 @@
+"use strict";
+
+// Pure state machine for the split screen: one conversation window plus one detached dock window.
+// Nothing here requires electron; the caller injects window creation and renderer notification.
+
+const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_MESSAGE_LENGTH = 65536;
+const DOCK_SIZE = [960, 720];
+
+const validChatId = (value) => typeof value === "string" && CHAT_ID.test(value);
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const optionalString = (value) => value === undefined || typeof value === "string";
+
+function validMessage(message) {
+	if (!isObject(message)) return false;
+	let size;
+	try {
+		size = JSON.stringify(message).length;
+	} catch {
+		return false;
+	}
+	if (size > MAX_MESSAGE_LENGTH) return false;
+	switch (message.type) {
+		case "lesson":
+			return message.chatId === null || validChatId(message.chatId);
+		case "side-open":
+			return (
+				validChatId(message.chatId) &&
+				optionalString(message.sourceMessageId) &&
+				optionalString(message.questionCallId) &&
+				(message.passage === undefined || isObject(message.passage))
+			);
+		case "insert-link":
+			return validChatId(message.chatId) && typeof message.link === "string";
+		default:
+			return false;
+	}
+}
+
+function createSplitController({ origin, createWindow, notify }) {
+	let split = null; // { conversation, dock } | null
+
+	function dockUrl(chatId) {
+		const path = validChatId(chatId) ? `/chat/${chatId}` : "/split";
+		return `${origin}${path}?lhWindow=1&lhSplit=dock`;
+	}
+
+	function roleOf(win) {
+		if (!split || !win) return "none";
+		if (win === split.conversation) return "conversation";
+		if (win === split.dock) return "dock";
+		return "none";
+	}
+
+	function end() {
+		if (!split) return;
+		const { conversation, dock } = split;
+		split = null;
+		if (!conversation.isDestroyed()) notify(conversation, "lh:split:changed", "none");
+		if (!dock.isDestroyed()) dock.close();
+	}
+
+	function toggle(sender, chatId) {
+		if (!split) {
+			if (!sender || sender.isDestroyed()) return;
+			const dock = createWindow(dockUrl(chatId));
+			dock.setSize(...DOCK_SIZE);
+			const state = { conversation: sender, dock };
+			split = state;
+			dock.once("closed", () => {
+				if (split === state) end();
+			});
+			sender.once("closed", () => {
+				if (split !== state) return;
+				split = null;
+				if (!dock.isDestroyed()) dock.close();
+			});
+			notify(sender, "lh:split:changed", "conversation");
+			return;
+		}
+		if (sender === split.conversation) end();
+	}
+
+	function relay(sender, message) {
+		if (!split || !validMessage(message)) return;
+		const peer = sender === split.conversation ? split.dock : sender === split.dock ? split.conversation : null;
+		if (!peer || peer.isDestroyed()) return;
+		notify(peer, "lh:split:message", message);
+	}
+
+	return { toggle, relay, roleOf, dockUrl };
+}
+
+module.exports = { createSplitController };
