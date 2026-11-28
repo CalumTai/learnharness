@@ -41,7 +41,8 @@ export interface SideThreadHandlers {
 	onAsk: (question: string, retry?: boolean) => Promise<boolean>;
 	onStop: () => void;
 	onExpand: () => void;
-	onFloat: () => void;
+	/** Absent: the docked thread cannot float (the split screen's dock window), so the control is hidden. */
+	onFloat?: () => void;
 	onClose: () => void;
 	onCurrentStep?: () => void;
 }
@@ -120,10 +121,10 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				{onDragStart && <GripVertical aria-hidden="true" className="-ml-1 size-3.5 text-muted-foreground" />}
 				<MessageCircleQuestion aria-hidden="true" className="size-3.5 text-muted-foreground" />
 				<span className="flex-1 font-ui text-xs text-muted-foreground">Side question</span>
-				<Button type="button" size="icon-xs" variant="ghost" aria-label={state.mode === "popover" ? "Dock side conversation" : "Float side conversation"}
+				{(state.mode === "popover" || onFloat) && <Button type="button" size="icon-xs" variant="ghost" aria-label={state.mode === "popover" ? "Dock side conversation" : "Float side conversation"}
 					title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat}>
 					{state.mode === "popover" ? <Pin aria-hidden="true" /> : <PinOff aria-hidden="true" />}
-				</Button>
+				</Button>}
 				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}><X aria-hidden="true" /></Button>
 			</div>
 			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose">

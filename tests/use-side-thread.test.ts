@@ -66,6 +66,18 @@ describe("one durable side companion", () => {
 		assert.equal(state.answering, false);
 		assert.equal(Object.hasOwn(state, "contextFrozen"), false);
 	});
+	it("open with mode panel starts in panel mode", () => {
+		assert.equal(reduce(null, { type: "open", segmentId: "lesson", anchor, thread, mode: "panel" })?.mode, "panel");
+		const floating = open();
+		assert.equal(floating.mode, "popover");
+		assert.equal(reduce(floating, { type: "open", segmentId: "next", anchor, mode: "panel" })?.mode, "panel");
+	});
+	it("open without mode keeps the previous default", () => {
+		assert.equal(open().mode, "popover");
+		const docked = reduce(open(), { type: "mode", mode: "panel" });
+		assert.equal(reduce(docked, { type: "open", segmentId: "next", anchor })?.mode, "panel");
+		assert.equal(reduce(docked, { type: "open", segmentId: "lesson", anchor, passage: { text: "Again", sourceMessageId: "lesson" } })?.mode, "panel");
+	});
 	it("keeps a failed manually submitted question available rather than silently losing it", () => {
 		const failed = reduce(open(), { type: "error", threadId: thread.id, error: "No model", question: "Why?" });
 		assert.equal(failed?.failedQuestion, "Why?");

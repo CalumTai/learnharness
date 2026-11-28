@@ -86,6 +86,7 @@ import { SessionFind } from "@/components/session-find";
 import { SessionMessageNavigation } from "@/components/session-navigation";
 import { SelectionToolbar } from "@/components/selection-toolbar";
 import { commentOnPlanNode, createCiteAction, type CitationEditTarget } from "@/components/citation-actions";
+import { INSERT_CITATION_EVENT, type InsertCitationDetail } from "@/components/path-input";
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
 import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
@@ -143,6 +144,8 @@ import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/th
  */
 const COLUMN = "lh-transcript-column mx-auto w-full px-6";
 const DOCK = "mx-auto w-full max-w-[46rem] px-4";
+// The split screen's dock window: the dock is its column's full width.
+const DOCK_FILL = "w-full px-4";
 // The DOCK container's fixed width (46rem, questionCardGeometry at the
 // root font size — with its horizontal chrome, px-4 + the shell's 1px
 // borders: an adapted card's content width plus that chrome is the
@@ -335,12 +338,24 @@ export function Chat({
 	// (`nextReady`) and mod+J (toggleQuestionThread). The dock itself stays
 	// mounted but hidden and inert (DockOverlay `hidden`), so its own keys and
 	// Tab's field cycle stand down through the interaction gate.
-	const splitConversation = useSplitRole() === "conversation";
+	// SPLIT SCREEN, dock window (decisions 3-5, 12, 14): the same lesson
+	// renders only its dock (DockOverlay layout "fill"), the turn status
+	// above it and an open side thread as the right-hand column; side
+	// threads always open as that column, and the conversation window's
+	// forwarded side questions and citations land here (see the
+	// splitStore().onMessage subscription).
+	const splitRole = useSplitRole();
+	const splitConversation = splitRole === "conversation";
+	const splitDock = splitRole === "dock";
 	const splitConversationRef = useRef(splitConversation);
 	splitConversationRef.current = splitConversation;
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
 	const pathname = usePathname();
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef });
+	// The dock window is server-rendered with the server snapshot, so its
+	// first paint is the lesson layout; the dock layout replaces it right
+	// after hydration with a new body element. Its own view key registers
+	// that body as the surface boundary (the old one is gone from the page).
+	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: splitDock ? `${chatId}:dock` : chatId, bodyRef: sessionFindScopeRef });
 	const { manager: pluginManager } = usePlugins();
 	const [, submissionChanged] = useState(0);
 	const [preparationError, setPreparationError] = useState<string>();
@@ -1083,6 +1098,8 @@ export function Chat({
 	}, [recording.finishFor, sideThread.state?.threadId, sideThread.close]);
 	const openSideThread = useCallback((args: SideThreadOpenArgs) => {
 		if (splitConversation) { splitStore().send(sideOpenMessage(chatId, args)); return; }
+		// Split dock window: the thread is always the right-hand column.
+		if (splitDock) args = { ...args, mode: "panel" };
 		const navigation = ++sideNavigation.current;
 		const current = sideThread.state;
 		const source = args.sourceMessageId ?? args.passage?.sourceMessageId ?? (args.questionCallId ? nativeMessages.find((message) => message.role === "assistant" &&
@@ -1092,7 +1109,7 @@ export function Chat({
 				if (navigation === sideNavigation.current) sideThread.open(args);
 			});
 		} else sideThread.open(args);
-	}, [chatId, splitConversation, nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
+	}, [chatId, splitConversation, splitDock, nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
 	const sideDictationFor = (id: string) => {
@@ -1131,6 +1148,30 @@ export function Chat({
 		window.addEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 		return () => window.removeEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 	}, [toggleQuestionThread]);
+	// Split dock window (decisions 4, 11): what the conversation window hands
+	// over. A passage's side question opens here as the column; a cite or plan
+	// comment lands in the field a cite would use (the last-focused dock
+	// field, else the first), with no comment popover — that edits a chip
+	// against the transcript, which is in the other window. A message for
+	// another lesson (a race while both windows switch) is ignored.
+	const splitHandoffRef = useRef({ openSideThread, citeInput });
+	splitHandoffRef.current = { openSideThread, citeInput };
+	useEffect(() => {
+		if (!splitDock) return;
+		return splitStore().onMessage((message) => {
+			if (message.type === "lesson" || message.chatId !== chatId) return;
+			if (message.type === "side-open") {
+				const { sourceMessageId, questionCallId, passage } = message;
+				splitHandoffRef.current.openSideThread({ anchor: { kind: "composer" }, mode: "panel", sourceMessageId, questionCallId, passage });
+				return;
+			}
+			const input = splitHandoffRef.current.citeInput();
+			if (!input) return;
+			const detail: InsertCitationDetail = { link: message.link };
+			const View = input.ownerDocument.defaultView;
+			input.dispatchEvent(new (View?.CustomEvent ?? CustomEvent)(INSERT_CITATION_EVENT, { detail }));
+		});
+	}, [splitDock, chatId]);
 	// Advancing the lesson does not close or disable an old conversation.
 	const sideActions = useMemo(() => createSideQuestionActions({ open: openSideThread }), [openSideThread]);
 	const selectionActions = useMemo(() => [citeAction, ...sideActions], [citeAction, sideActions]);
@@ -1683,6 +1724,243 @@ export function Chat({
 
 	usePluginShortcutPage(`/chat/${encodeURIComponent(chatId)}`, captureActionContext);
 
+	/* THE TURN STATUS, one definition for both layouts: the transcript's
+	 * tail, and in the split screen's dock window (which has no transcript)
+	 * the block above the dock (design call "Turn status in the second
+	 * window"). Four slots, each false while idle: the transcript keeps its
+	 * child count, so its server render (useId values) is unchanged.
+	 *
+	 * THE placeholder, ACTION-gated (owner, optimistic round 3, 2026-10-02):
+	 * spinner + shimmered Thinking… from the instant of any action that
+	 * produces tokens — send, answer, session start, reattach (status flips
+	 * to submitted SYNCHRONOUSLY with the action) — until the turn's first
+	 * APPLIED event, where the stream takes over with the same look: an
+	 * arrived-but-empty message renders the thinking ROW (view.ts projects
+	 * one empty reasoning part), so submitted ⟺ placeholder and streaming ⟺
+	 * a rendered row, mutually exclusive by construction. Protocol events
+	 * (agent_start) apply nothing and release nothing — the placeholder
+	 * covers the whole provider-connect gap. Optional plugin
+	 * grading/processing uses EVALUATING… until its POST acknowledges; this
+	 * changes only the wording, never the action or stream gates.
+	 * turnInFlight: the same state entered by external discovery (wake) /
+	 * the poll fallback. Never collapsible itself.
+	 *
+	 * Compaction (owner round 15): the same register as the thinking
+	 * placeholder — a visible session-wide state while the summarizer holds
+	 * the model gate. Mutually exclusive with the THINKING placeholder by
+	 * construction (the gate sits BEFORE beginTurn; the settle kick runs
+	 * after endTurn). */
+	const turnStatus = [
+		compacting && (
+			<span key="compacting" className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				<BrailleSpinner label="Compacting context" />
+				<Shimmer duration={1}>COMPACTING CONTEXT…</Shimmer>
+			</span>
+		),
+		(status === "submitted" || turnInFlight) && (
+			<PendingTurnIndicator key="pending" evaluating={evaluating} />
+		),
+		openingError && <p key="opening" role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>,
+		error && (
+			<div key="error" className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
+				<span>Something went wrong: {error.message}</span>
+				{retryable && (
+					<Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>
+						Retry
+					</Button>
+				)}
+			</div>
+		),
+	] as const;
+
+	// The dock, one element in whichever layout renders: the lesson layout's
+	// overlay (see its slot below) or the dock window's column ("fill").
+	const dockOverlay = (
+		<DockOverlay
+			hidden={splitConversation}
+			layout={splitDock ? "fill" : "overlay"}
+			viewReader={inputViewReader}
+			viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
+			pending={pending}
+			onSetAside={!busy && !compacting && reconciliation === "ready" ? setAsideQuestion : undefined}
+			onPrepareBuiltin={prepareBuiltin}
+			onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
+			onPrepareThinking={prepareThinking}
+			pendingThinkingInput={pendingThinkingInput}
+			onPreparePluginQuestion={preparePluginQuestion}
+			preparing={submissionRunner.occupied}
+			preparationStatus={<>
+				{preparationError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{preparationError}</p>}
+			</>}
+			pluginQuestion={pendingPlugin}
+			pluginDraft={pendingPlugin ? pluginQuestionDraft(pendingPlugin) : undefined}
+			pluginAvailable={!!pendingPlugin && pluginQuestionAvailability?.questionId === pendingPlugin.questionId && pluginQuestionAvailability.status === "available"}
+			pluginReady={!busy && !compacting && reconciliation === "ready"}
+			onPluginMicAvailable={setPluginMicAvailable}
+			onPluginSend={send}
+			onPluginDismiss={() => pendingPlugin ? dismissPluginQuestion(pendingPlugin.occurrence, pendingPlugin.questionId) : unreadablePlugin ? dismissPluginQuestion(unreadablePlugin.occurrence, unreadablePlugin.annotation.status === "unreadable" ? unreadablePlugin.annotation.identity?.questionId : undefined) : Promise.resolve()}
+			unreadablePlugin={!!unreadablePlugin}
+			unavailableOccurrence={unreadablePlugin?.occurrence}
+			reconciliation={reconciliation}
+			onRetrySync={() => { void reconcile(); }}
+			initialQuestionDraft={pending ? questionDraft(pending.key)?.form : undefined}
+			onSaveQuestionDraft={(form) => { if (pending) saveQuestionDraft(pending.key, { form }); }}
+			workingRef={workingRef}
+			practice={activeProblem}
+			pluginPractice={activeProblem?.pluginProblem && activeProblemOccurrence ? {
+				snapshot: activeProblem.pluginProblem, occurrence: activeProblemOccurrence, chatId, draft: pluginProblemDraft(activeProblem.pluginProblem),
+				available: pluginProblemAvailability?.problemId === activeProblem.pluginProblem.problemId && pluginProblemAvailability.status === "available",
+				ready: !busy && !compacting && reconciliation === "ready", reconciliation: activeProblemOf(canonicalMessages)?.pluginProblem?.problemId === activeProblem.pluginProblem.problemId ? reconciliation : "syncing",
+				prepareSubmission: preparePluginProblem, send, preparing: submissionRunner.occupied, compactionRunning: compacting, onEscape: dictation.cancel,
+			} : undefined}
+			compactionRunning={compacting}
+			onSubmitThinking={submitThinking}
+			chatId={chatId}
+			onModelChange={recordSelectedModel}
+			// Decision 14: no margin plan diagram in either window while split
+			// (the conversation window's dock is hidden, so the dock window is the case).
+			plan={hasPlan && !splitDock ? <PlanMarginalia messages={messages} /> : undefined}
+			onOpenPlan={() => setPlanOpen(true)}
+			requiresReveal={requiresReveal}
+			readingThinking={readingThinkingSeed.value}
+			readingThinkingRevision={readingThinkingSeed.revision}
+			onReadingThinking={(value) => { applyReadingThinking(value); if (pendingPlugin) pluginQuestionDraft(pendingPlugin).readingThinking = value; }}
+			phase={phases.at(-1) ?? "probe"}
+			turns={turns}
+			contextTokens={contextTokens}
+			cliContextWindow={cliContextWindowOf(nativeMessages)}
+			pricing={pricing}
+			onReserve={setDockReserve}
+			dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
+			dictationCancel={dictation.cancel}
+			queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
+			setupCta={
+				zeroKeys ? (
+					<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
+				) : (
+					!configured && (
+						<div className="pointer-events-auto mb-2 flex justify-center">
+							<button
+								type="button"
+								data-testid="setup-cta"
+								onClick={() => setSetupOpen(true)}
+								className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+							>
+								Set up your models
+							</button>
+						</div>
+					)
+				)
+			}
+			composer={
+				<ChatSessionComposer
+					// Stop aborts ANY in-flight turn (stream-reattach wave): the
+					// square renders while a reattached/wake turn runs too — the
+					// abort channel kills it server-side; stop() alone would
+					// only detach our view.
+					busy={busy}
+					value={textRef.current}
+					pendingInput={pendingTextInput}
+					revision={composerDraftRevision}
+					onChange={recordComposerText}
+					inputRef={composerInputRef}
+					onSend={onSend}
+					onStop={abortInFlightTurn}
+					sendAllowed={sendAllowed}
+					dictationActive={dictation.active}
+					onEscape={dictation.active ? dictation.cancel : undefined}
+					// The pause affordance (owner round 16): the placeholder
+					// IS the hint — empty state, exactly where Enter-on-empty
+					// applies.
+					nextProblem={nextReady}
+					onNext={sendNext}
+					placeholder={nextReady ? "Ask anything, or press Enter for the next one." : undefined}
+				/>
+			}
+			onSubmitAnswer={(output) => {
+				if (!pending) return;
+				// THE ANSWER IS THE QUESTION CALL'S TOOL RESULT (fork 1, owner
+				// 2026-09-26): one input event, one turn — the hook appends
+				// the optimistic graded result (the AnsweredCard shows at
+				// once) and the server's write-ahead persists it before the
+				// turn; the teacher's reaction streams below it. Dismissals
+				// ride the same callback (QuestionAnswerData.dismissed). The
+				// reading-thinking draft rides along (owner 2026-10-03) — the
+				// check answer is its only carrier.
+				saveQuestionDraft(pending.key, { readingThinking: readingThinkingRef.current });
+				const reading = readingThinkingRef.current.trim() || undefined;
+				// The pending-id effect clears this only when the question
+				// actually leaves. An offline preflight keeps the draft visible.
+				const send = () => submitAnswer(pending.tool, pending.toolCallId, reading ? { ...output, readingThinking: reading } : output, pending.key);
+				// Never wait for the helper. The server atomically appends new
+				// raw side updates with this main answer.
+				send();
+			}}
+		/>
+	);
+
+	/* SPLIT SCREEN, dock window (decisions 3-6, 12, 14; design calls "Dock
+	 * placement in the second window" and "Turn status in the second
+	 * window"): only the dock. No top-bar title or chips, transcript, Find,
+	 * plan popup or marginalia, selection toolbar or comment popover; the
+	 * session overlays a question card can open (figures), the discard /
+	 * abort confirm and the setup dialog stay. */
+	const dockWindow = splitDock ? (
+		<div data-session-surface="" className="flex h-dvh flex-col">
+			{/* The window-drag band: the main window's 60px top-bar height,
+			    first in the DOM (the mask law, home.tsx) and empty, across
+			    both columns — the macOS traffic lights and the Windows/Linux
+			    window controls sit over it. */}
+			<div aria-hidden="true" className="lh-drag h-15 shrink-0" />
+			<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
+				{/* The dock column, top to bottom: turn status, then the dock;
+				    it scrolls when taller than the window. DockOverlay reads
+				    the stick-to-bottom context, and this provider has no
+				    scroller of its own, so the dock is always "at the bottom":
+				    no scroll fold, a probe arrives open, a teach-phase check
+				    still waits behind its reveal (decision 12). */}
+				<Conversation className="flex min-w-0 flex-1 flex-col" initial="instant" contextRef={scrollContextRef}>
+					<div className="min-h-0 flex-1 overflow-y-auto">
+						<div className="flex flex-col gap-4 px-4 pb-4 empty:hidden">{turnStatus}</div>
+						{dockOverlay}
+					</div>
+				</Conversation>
+				{/* The side question: the right-hand column while one is open
+				    (decisions 4, 5), at the panel's width, with no float control. */}
+				{sideThread.state && (
+					<SideThreadPanel>
+						<SideThreadBody
+							key={sideThread.state.threadId}
+							state={sideThread.state}
+							chatId={chatId}
+							draft={sideThread.draftFor(sideThread.state.threadId)}
+							readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
+							dictation={sideDictationFor(sideThread.state.threadId)}
+							onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}
+							onAsk={(text, retry) => sideThread.ask(text, retry, sideThread.state!.threadId)}
+							onStop={sideThread.stop}
+							onExpand={sideThread.expand}
+							onClose={closeSideThread}
+							onCurrentStep={goToCurrentSideStep}
+						/>
+					</SideThreadPanel>
+				)}
+				<SurfaceRegion target={surfaceTarget}>
+				{mermaidFocus !== null && (
+					<MermaidOverlay chart={mermaidFocus} onClose={() => setMermaidFocus(null)} />
+				)}
+				{figureFocus !== null && (
+					<MermaidOverlay
+						{...figureFocus}
+						onClose={() => setFigureFocus(null)}
+					/>
+				)}
+				</SurfaceRegion>
+				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
+			</div>
+		</div>
+	) : null;
+
 	return (
 		<ChatActionsContext.Provider
 			value={{
@@ -1708,7 +1986,9 @@ export function Chat({
 		    chip) spans from the left sidebar's edge to the panel's edge. The
 		    dock overlays the column bottom (outside the scroller); a spacer in
 		    the transcript reserves its height. data-session-surface scopes the
-		    session's reading rules (no-wrap inline code/math, globals.css). */}
+		    session's reading rules (no-wrap inline code/math, globals.css).
+		    The split screen's dock window renders dockWindow (above) instead. */}
+		{dockWindow ?? (
 		<div data-session-surface="" className="flex h-dvh">
 			<div className="flex min-w-0 flex-1 flex-col">
 				{/* The top bar is its own block (owner, top-fade round 4): in flow
@@ -2080,49 +2360,12 @@ export function Chat({
 								</Fragment>
 							))}
 
-							{/* THE placeholder, ACTION-gated (owner, optimistic round
-							    3, 2026-10-02): spinner + shimmered Thinking… from the
-							    instant of any action that produces tokens — send,
-							    answer, session start, reattach (status flips to
-							    submitted SYNCHRONOUSLY with the action) — until the
-							    turn's first APPLIED event, where the stream takes over
-							    with the same look: an arrived-but-empty message renders
-							    the thinking ROW (view.ts projects one empty reasoning
-							    part), so submitted ⟺ placeholder and streaming ⟺ a
-							    rendered row, mutually exclusive by construction.
-							    Protocol events (agent_start) apply nothing and release
-							    nothing — the placeholder covers the whole
-							    provider-connect gap. Optional plugin grading/processing
-							    uses EVALUATING… until its POST acknowledges; this changes
-							    only the wording, never the action or stream gates.
-							    turnInFlight: the same state
-							    entered by external discovery (wake) / the poll
-							    fallback. Never collapsible itself. */}
-							{/* Compaction (owner round 15): the same register as the
-						    thinking placeholder — a visible session-wide state while
-						    the summarizer holds the model gate. Mutually exclusive with
-						    the THINKING placeholder by construction (the gate sits
-						    BEFORE beginTurn; the settle kick runs after endTurn). */}
-							{compacting && (
-								<span className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
-									<BrailleSpinner label="Compacting context" />
-									<Shimmer duration={1}>COMPACTING CONTEXT…</Shimmer>
-								</span>
-							)}
-							{(status === "submitted" || turnInFlight) && (
-								<PendingTurnIndicator evaluating={evaluating} />
-							)}
-							{openingError && <p role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-							{error && (
-								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
-									<span>Something went wrong: {error.message}</span>
-									{retryable && (
-										<Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>
-											Retry
-										</Button>
-									)}
-								</div>
-							)}
+							{/* The turn status (turnStatus, above): four slots, as
+							    before it was shared with the dock window. */}
+							{turnStatus[0]}
+							{turnStatus[1]}
+							{turnStatus[2]}
+							{turnStatus[3]}
 						</div>
 
 						{/* The dock's reserved tail (DockOverlay reports its height):
@@ -2144,124 +2387,7 @@ export function Chat({
 				    it; the same scroll-down button stands alone at the
 				    column's bottom (its default anchor), rendered after the dock
 				    so the dock keeps its child index (and its useId values). */}
-				<DockOverlay
-					hidden={splitConversation}
-					viewReader={inputViewReader}
-					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
-					pending={pending}
-					onSetAside={!busy && !compacting && reconciliation === "ready" ? setAsideQuestion : undefined}
-					onPrepareBuiltin={prepareBuiltin}
-					onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
-					onPrepareThinking={prepareThinking}
-					pendingThinkingInput={pendingThinkingInput}
-					onPreparePluginQuestion={preparePluginQuestion}
-					preparing={submissionRunner.occupied}
-					preparationStatus={<>
-						{preparationError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{preparationError}</p>}
-					</>}
-					pluginQuestion={pendingPlugin}
-					pluginDraft={pendingPlugin ? pluginQuestionDraft(pendingPlugin) : undefined}
-					pluginAvailable={!!pendingPlugin && pluginQuestionAvailability?.questionId === pendingPlugin.questionId && pluginQuestionAvailability.status === "available"}
-					pluginReady={!busy && !compacting && reconciliation === "ready"}
-					onPluginMicAvailable={setPluginMicAvailable}
-					onPluginSend={send}
-					onPluginDismiss={() => pendingPlugin ? dismissPluginQuestion(pendingPlugin.occurrence, pendingPlugin.questionId) : unreadablePlugin ? dismissPluginQuestion(unreadablePlugin.occurrence, unreadablePlugin.annotation.status === "unreadable" ? unreadablePlugin.annotation.identity?.questionId : undefined) : Promise.resolve()}
-					unreadablePlugin={!!unreadablePlugin}
-					unavailableOccurrence={unreadablePlugin?.occurrence}
-					reconciliation={reconciliation}
-					onRetrySync={() => { void reconcile(); }}
-					initialQuestionDraft={pending ? questionDraft(pending.key)?.form : undefined}
-					onSaveQuestionDraft={(form) => { if (pending) saveQuestionDraft(pending.key, { form }); }}
-					workingRef={workingRef}
-					practice={activeProblem}
-					pluginPractice={activeProblem?.pluginProblem && activeProblemOccurrence ? {
-						snapshot: activeProblem.pluginProblem, occurrence: activeProblemOccurrence, chatId, draft: pluginProblemDraft(activeProblem.pluginProblem),
-						available: pluginProblemAvailability?.problemId === activeProblem.pluginProblem.problemId && pluginProblemAvailability.status === "available",
-						ready: !busy && !compacting && reconciliation === "ready", reconciliation: activeProblemOf(canonicalMessages)?.pluginProblem?.problemId === activeProblem.pluginProblem.problemId ? reconciliation : "syncing",
-						prepareSubmission: preparePluginProblem, send, preparing: submissionRunner.occupied, compactionRunning: compacting, onEscape: dictation.cancel,
-					} : undefined}
-					compactionRunning={compacting}
-					onSubmitThinking={submitThinking}
-					chatId={chatId}
-					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
-					onOpenPlan={() => setPlanOpen(true)}
-					requiresReveal={requiresReveal}
-					readingThinking={readingThinkingSeed.value}
-					readingThinkingRevision={readingThinkingSeed.revision}
-					onReadingThinking={(value) => { applyReadingThinking(value); if (pendingPlugin) pluginQuestionDraft(pendingPlugin).readingThinking = value; }}
-					phase={phases.at(-1) ?? "probe"}
-					turns={turns}
-					contextTokens={contextTokens}
-					cliContextWindow={cliContextWindowOf(nativeMessages)}
-					pricing={pricing}
-					onReserve={setDockReserve}
-					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
-					dictationCancel={dictation.cancel}
-					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
-					setupCta={
-						zeroKeys ? (
-							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
-						) : (
-							!configured && (
-								<div className="pointer-events-auto mb-2 flex justify-center">
-									<button
-										type="button"
-										data-testid="setup-cta"
-										onClick={() => setSetupOpen(true)}
-										className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
-									>
-										Set up your models
-									</button>
-								</div>
-							)
-						)
-					}
-					composer={
-						<ChatSessionComposer
-							// Stop aborts ANY in-flight turn (stream-reattach wave): the
-							// square renders while a reattached/wake turn runs too — the
-							// abort channel kills it server-side; stop() alone would
-							// only detach our view.
-							busy={busy}
-							value={textRef.current}
-							pendingInput={pendingTextInput}
-							revision={composerDraftRevision}
-							onChange={recordComposerText}
-							inputRef={composerInputRef}
-							onSend={onSend}
-							onStop={abortInFlightTurn}
-							sendAllowed={sendAllowed}
-							dictationActive={dictation.active}
-							onEscape={dictation.active ? dictation.cancel : undefined}
-							// The pause affordance (owner round 16): the placeholder
-							// IS the hint — empty state, exactly where Enter-on-empty
-							// applies.
-							nextProblem={nextReady}
-							onNext={sendNext}
-							placeholder={nextReady ? "Ask anything, or press Enter for the next one." : undefined}
-						/>
-					}
-					onSubmitAnswer={(output) => {
-						if (!pending) return;
-						// THE ANSWER IS THE QUESTION CALL'S TOOL RESULT (fork 1, owner
-						// 2026-09-26): one input event, one turn — the hook appends
-						// the optimistic graded result (the AnsweredCard shows at
-						// once) and the server's write-ahead persists it before the
-						// turn; the teacher's reaction streams below it. Dismissals
-						// ride the same callback (QuestionAnswerData.dismissed). The
-						// reading-thinking draft rides along (owner 2026-10-03) — the
-						// check answer is its only carrier.
-						saveQuestionDraft(pending.key, { readingThinking: readingThinkingRef.current });
-						const reading = readingThinkingRef.current.trim() || undefined;
-						// The pending-id effect clears this only when the question
-						// actually leaves. An offline preflight keeps the draft visible.
-						const send = () => submitAnswer(pending.tool, pending.toolCallId, reading ? { ...output, readingThinking: reading } : output, pending.key);
-						// Never wait for the helper. The server atomically appends new
-						// raw side updates with this main answer.
-						send();
-					}}
-				/>
+				{dockOverlay}
 				{splitConversation && <ConversationScrollButton />}
 				</Conversation>
 				{/* Split conversation window: side threads open in the split
@@ -2339,6 +2465,7 @@ export function Chat({
 				</div>
 			</div>
 		</div>
+		)}
 		</CitationActionsContext.Provider>
 		</JobsContext.Provider>
 		</SessionMermaidContext.Provider>
@@ -2528,6 +2655,7 @@ export function DockOverlay({
 	setupCta,
 	queuedSteers,
 	hidden,
+	layout = "overlay",
 }: {
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
@@ -2611,7 +2739,14 @@ export function DockOverlay({
 	 *  attributes, so the dock's own key handlers stand down. Unset: the
 	 *  root renders exactly as before. */
 	hidden?: boolean;
+	/** "overlay" (default): over the bottom of the transcript column, with
+	 *  its gradient band and the 46rem width. "fill" (the split screen's dock
+	 *  window): in normal flow, filling its column — no band, no width cap;
+	 *  the column's measured width is both the dock's width and the
+	 *  adaptive question layout's limit, so the dock never widens or morphs. */
+	layout?: "overlay" | "fill";
 }) {
+	const fill = layout === "fill";
 	const controller = useOptionalInteractionLayers();
 	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
 	// Render-fresh bottom state (flicker round): the arrival block below reads
@@ -2781,10 +2916,11 @@ export function DockOverlay({
 	const adaptive = appearance.adaptiveQuestions && !!pending && !pluginQuestion && !unreadablePlugin;
 	// Full: the card's shell may line up with the transcript's text column
 	// (dockContainerMax: block - 1rem); a set width caps it there.
-	const containerMax = dockContainerMax(blockW, rem, appearance.transcriptMaxWidth);
+	// Fill: the block is the dock window's column, and the container fills it.
+	const containerMax = fill ? blockW : dockContainerMax(blockW, rem, appearance.transcriptMaxWidth);
 	const fontKey = layoutFontKey(appearance);
 	const geometry = questionCardGeometry(rem);
-	const DOCK_W = geometry.container;
+	const DOCK_W = fill ? blockW : geometry.container;
 	const layoutRequest = useMemo(
 		() => (adaptive && blockW > 0
 			? { available: Math.max(containerMax - geometry.chrome, 0), base: geometry.base, floor: geometry.floor, key: fontKey }
@@ -2792,7 +2928,7 @@ export function DockOverlay({
 		[adaptive, blockW, containerMax, fontKey, geometry.chrome, geometry.base, geometry.floor],
 	);
 	const [questionLayout, setQuestionLayout] = useState<QuestionLayout | null>(null);
-	const adaptedW = adaptive && expanded && !revealPending && questionLayout && questionLayout.width + geometry.chrome > DOCK_W
+	const adaptedW = !fill && adaptive && expanded && !revealPending && questionLayout && questionLayout.width + geometry.chrome > DOCK_W
 		? questionLayout.width + geometry.chrome
 		: null;
 	const dockW = Math.min(adaptedW ?? DOCK_W, blockW || Infinity);
@@ -3016,16 +3152,18 @@ export function DockOverlay({
 	});
 	// The width morph (adaptive question layout): AFTER the height morph has
 	// measured its natural target at the final width; same duration/easing.
+	// Fill never adapts its width, so there is nothing to morph (a column
+	// resize must not animate the dock behind the window edge).
 	useIsoLayoutEffect(() => {
 		const el = dockRef.current;
-		if (el) widthMorphRef.current?.layout(el, adaptedW ?? DOCK_W, measureBlock);
+		if (el && !fill) widthMorphRef.current?.layout(el, adaptedW ?? DOCK_W, measureBlock);
 	});
 
 	return (
-		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }} hidden={hidden || undefined} inert={hidden || undefined} aria-hidden={hidden ? "true" : undefined}>
-			<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
+		<div className={fill ? undefined : "pointer-events-none absolute inset-x-0 bottom-0"} style={fill ? undefined : { right: sbInset }} data-dock-layout={fill ? "fill" : undefined} hidden={hidden || undefined} inert={hidden || undefined} aria-hidden={hidden ? "true" : undefined}>
+			{!fill && <div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />}
 			<div ref={blockRef} className="relative bg-background pb-5">
-				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
+				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={fill ? DOCK_FILL : DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
 					{setupCta}

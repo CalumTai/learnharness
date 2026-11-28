@@ -1,5 +1,6 @@
 import React, { act, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, hydrateRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
@@ -15,7 +16,11 @@ export const pluginInfo = (id = "fixture"): PluginInfo => ({
 });
 
 /** In-memory plugins/fetch only: never opens a real data directory or provider. */
-export async function mountPluginChrome(frontend: PluginFrontendModule, children: ReactNode, { strictMode = false, pathname = "/plugins/fixture/overview", fetch: fixtureFetch = async () => { throw new Error("No real requests in chrome fixtures"); }, prepareDom }: { strictMode?: boolean; pathname?: string; fetch?: typeof globalThis.fetch; prepareDom?: (dom: ReturnType<typeof parseHTML>) => void | (() => void) } = {}) {
+export async function mountPluginChrome(frontend: PluginFrontendModule, children: ReactNode, { strictMode = false, pathname = "/plugins/fixture/overview", fetch: fixtureFetch = async () => { throw new Error("No real requests in chrome fixtures"); }, prepareDom, hydrate = false }: {
+	strictMode?: boolean; pathname?: string; fetch?: typeof globalThis.fetch; prepareDom?: (dom: ReturnType<typeof parseHTML>) => void | (() => void);
+	/** First render as a page load does it: server HTML, then hydration. */
+	hydrate?: boolean;
+} = {}) {
 	const dom = parseHTML("<html><head></head><body><div id='root'></div></body></html>");
 	const globals = {
 		window: dom.window, self: dom.window, document: dom.document, innerWidth: 900, innerHeight: 700,
@@ -56,14 +61,34 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 	window.__lhPluginWindow = owner;
 	const connect = (): NotifySource => ({ close() {}, onOpen() {}, onEvent() {} });
 	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
-	const root = createRoot(document.querySelector("#root")!);
+	const container = document.querySelector("#root")!;
+	let root: Root | undefined = hydrate ? undefined : createRoot(container);
+	let serverHtml = "";
+	const recoverableErrors: unknown[] = [];
 	const render = async (content: ReactNode) => {
 		const tree = <InteractionLayersProvider><AppRouterContext.Provider value={router}><PathnameContext.Provider value={pathname}><ServerEventsProvider connect={connect}><PluginsProvider>{content}</PluginsProvider></ServerEventsProvider></PathnameContext.Provider></AppRouterContext.Provider></InteractionLayersProvider>;
-		await act(async () => { root.render(strictMode ? <React.StrictMode>{tree}</React.StrictMode> : tree); });
+		const element = strictMode ? <React.StrictMode>{tree}</React.StrictMode> : tree;
+		if (!root) {
+			container.innerHTML = serverHtml = renderToString(element);
+			// linkedom does not reflect some properties React's development
+			// hydration check reads (input.multiple, contentEditable), so it
+			// reports attribute differences a browser would not. Those never
+			// change the tree; a real mismatch is a recoverable error.
+			const consoleError = console.error;
+			console.error = (...args: unknown[]) => {
+				if (typeof args[0] === "string" && args[0].startsWith("A tree hydrated but some attributes of the server rendered HTML didn't match")) return;
+				consoleError(...args);
+			};
+			try {
+				await act(async () => { root = hydrateRoot(container, element, { onRecoverableError: (error) => { recoverableErrors.push(error); } }); });
+			} finally { console.error = consoleError; }
+			return;
+		}
+		await act(async () => { root!.render(element); });
 	};
 	try { await render(children); }
 	catch (error) {
-		await act(async () => { root.unmount(); });
+		await act(async () => { root?.unmount(); });
 		await new Promise(resolve => setTimeout(resolve, 5));
 		restore(); throw error;
 	}
@@ -76,10 +101,12 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 	}
 	return {
 		document: dom.document, owner, render,
+		/** With `hydrate`: the server HTML, and hydration's recoverable errors (a mismatch). */
+		serverHtml, recoverableErrors,
 		async resize(value: number) { width = value; Object.defineProperty(dom.window, "innerWidth", { configurable: true, value }); await act(async () => { window.dispatchEvent(new dom.window.Event("resize")); }); },
 		async click(element: HTMLElement) { await act(async () => { element.dispatchEvent(new dom.window.Event("click", { bubbles: true })); }); },
 		async close() {
-			await act(async () => { root.unmount(); });
+			await act(async () => { root?.unmount(); });
 			// FocusScope's delayed unmount event still needs the fixture DOM.
 			await new Promise(resolve => setTimeout(resolve, 5));
 			restore();
