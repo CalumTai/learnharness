@@ -60,3 +60,33 @@ describe("the side thread's Esc rung (#16, F11)", () => {
 		assert.equal(escAbortTarget({ ...none, sideThread: false, busy: true }), "turn");
 	});
 });
+
+/**
+ * SPLIT SCREEN (design call): "Shortcuts that focus or act on the dock do
+ * nothing in the conversation window while split." The question, problem,
+ * side thread and Stop all live in the dock window, so Esc there reaches only
+ * this window's own overlays.
+ */
+describe("escAbortTarget in the split screen's conversation window", () => {
+	const none = { abortAsk: false, mermaidFocus: false, planOpen: false, setupOpen: false, pending: false, problem: false, busy: false };
+	it("dock targets resolve to none", () => {
+		for (const dock of [{ pending: true }, { problem: true }, { busy: true }, { sideThread: true }, { sideThread: true, pending: true, busy: true }]) {
+			assert.equal(escAbortTarget({ ...none, ...dock, dockElsewhere: true }), null, JSON.stringify(dock));
+		}
+	});
+
+	it("this window's own overlays still claim Esc", () => {
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: true, mermaidFocus: true, pending: true }), "mermaid");
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: true, planOpen: true, busy: true }), "plan");
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: true, setupOpen: true, problem: true }), "setup");
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: true, sideThread: true, mermaidFocus: true }), "mermaid", "a hidden thread does not outrank the overlays");
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: true, abortAsk: true, pending: true }), null);
+	});
+
+	it("an unsplit window keeps the whole ladder", () => {
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: false, sideThread: true, mermaidFocus: true }), "side-thread");
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: false, pending: true }), "question");
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: false, problem: true }), "problem");
+		assert.equal(escAbortTarget({ ...none, dockElsewhere: false, busy: true }), "turn");
+	});
+});

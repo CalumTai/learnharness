@@ -32,12 +32,33 @@ const questioned: LhMessage[] = [assistant("question", [
 	{ type: "text", text: "A synthetic passage about roots." },
 	{ type: "toolCall", id: "pending", name: "explain", arguments: { question: "Explain the result", correctAnswer: "Fixture" } },
 ], "toolUse")];
+const toolResult = (toolCallId: string, toolName: string): LhMessage =>
+	({ id: `r-${toolCallId}`, role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: "ok" }], isError: false, timestamp: 1 }) as LhMessage;
+// A practice session between problems: one posed and concluded, nothing active.
+const practicePause: LhMessage[] = [
+	assistant("pose", [{ type: "text", text: "Try this one." }, { type: "toolCall", id: "p1", name: "problem", arguments: { statement: "Factor x^2 - 1" } }], "toolUse"),
+	toolResult("p1", "problem"),
+	assistant("verdict", [{ type: "toolCall", id: "c1", name: "conclude", arguments: { verdict: "solved" } }], "toolUse"),
+	toolResult("c1", "conclude"),
+	assistant("done", [{ type: "text", text: "Well done." }], "stop"),
+];
 
-async function mountChat(role: BridgeRole, messages: LhMessage[]) {
+// Dictation's first real step is asking for the microphone: count the asks.
+let microphoneAsks = 0;
+const deniedMicrophone = { getUserMedia: async () => { microphoneAsks += 1; throw new DOMException("fixture", "NotAllowedError"); } };
+
+async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { kind?: "teach" | "practice" } = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
-	const restoreObserver = () => { if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver"); };
+	const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+	const restoreGlobals = () => {
+		if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");
+		if (savedNavigator) Object.defineProperty(globalThis, "navigator", savedNavigator); else Reflect.deleteProperty(globalThis, "navigator");
+	};
 	Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
-	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Split lesson" initialMessages={messages} />, {
+	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { ...globalThis.navigator, mediaDevices: deniedMicrophone } });
+	microphoneAsks = 0;
+	const requests: { url: string; method: string }[] = [];
+	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} />, {
 		pathname: "/chat/one",
 		prepareDom(dom) {
 			const prototype = dom.window.HTMLElement.prototype;
@@ -56,25 +77,38 @@ async function mountChat(role: BridgeRole, messages: LhMessage[]) {
 			assert.equal(splitStore().role(), role);
 			return () => { for (const { object, key, descriptor } of saved) { if (descriptor) Object.defineProperty(object, key, descriptor); else Reflect.deleteProperty(object, key); } };
 		},
-		fetch: async (input) => {
+		fetch: async (input, init) => {
 			const url = String(input);
+			requests.push({ url, method: init?.method ?? "GET" });
 			if (url === "/api/models") return Response.json({ providers: [], models: [], slots: {} });
-			if (url === "/api/settings") return Response.json({});
+			if (url === "/api/settings") return Response.json({ settings: null });
 			if (url === "/api/chats/one") return Response.json({ id: "one", messages });
 			if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
 			if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
 			assert.fail(`Unexpected fixture request: ${url}`);
 		},
-	}).catch((error: unknown) => { restoreObserver(); throw error; });
+	}).catch((error: unknown) => { restoreGlobals(); throw error; });
 	return {
 		...fixture,
 		// Booleans, not elements: a failing assertion must not inspect a linkedom node.
 		has: (testid: string) => fixture.document.querySelector(`[data-testid="${testid}"]`) !== null,
 		spacerHeight: () => fixture.document.querySelector<HTMLElement>('[data-testid="dock-spacer"]')?.style.height,
 		sideButtons: () => Array.from(fixture.document.querySelectorAll<HTMLElement>('[data-testid="side-conversation-button"]')),
+		posts: () => requests.filter((request) => request.method === "POST").map((request) => request.url),
+		async shortcut(action: Parameters<typeof kbdEventForAction>[0] | "abort-turn" | "cycle-fields") {
+			const name = action === "abort-turn" || action === "cycle-fields" ? `lh:kbd-${action}` : kbdEventForAction(action);
+			await act(async () => { window.dispatchEvent(new window.CustomEvent(name)); });
+		},
+		async enterOnBody() {
+			await act(async () => {
+				const key = new window.Event("keydown", { bubbles: true, cancelable: true });
+				Object.assign(key, { key: "Enter" });
+				fixture.document.body.dispatchEvent(key);
+			});
+		},
 		async close() {
 			await fixture.close();
-			restoreObserver();
+			restoreGlobals();
 		},
 	};
 }
@@ -194,6 +228,50 @@ describe("unsplit window", () => {
 			assert.equal(chat.has("side-thread-popover"), true);
 		} finally { await chat.close(); }
 	});
+});
+
+// Design call: "Shortcuts that focus or act on the dock do nothing in the
+// conversation window while split." Each case also runs unsplit, where the
+// shortcut must keep working exactly as before.
+describe("dock shortcuts", () => {
+	const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+	for (const [role, live] of [["conversation", false], ["none", true]] as const) {
+		it(`mod+D ${live ? "starts" : "does not start"} dictation (${role})`, async () => {
+			const chat = await mountChat(role, lesson);
+			try {
+				await chat.shortcut("toggle-dictation");
+				await settle();
+				assert.equal(microphoneAsks, live ? 1 : 0);
+			} finally { await chat.close(); }
+		});
+
+		it(`Esc ${live ? "opens" : "opens no"} discard confirm for the pending question (${role})`, async () => {
+			const chat = await mountChat(role, questioned);
+			try {
+				await chat.shortcut("abort-turn");
+				assert.equal(chat.has("abort-turn-dialog"), live);
+			} finally { await chat.close(); }
+		});
+
+		it(`Enter during a practice pause ${live ? "sends" : "does not send"} the next-problem signal (${role})`, async () => {
+			const chat = await mountChat(role, practicePause, { kind: "practice" });
+			try {
+				await chat.enterOnBody();
+				await settle();
+				assert.equal(chat.posts().includes("/api/chat"), live);
+			} finally { await chat.close(); }
+		});
+
+		it(`Tab ${live ? "focuses the question's field" : "finds no dock field to focus"} (${role})`, async () => {
+			const chat = await mountChat(role, questioned);
+			try {
+				await chat.shortcut("cycle-fields");
+				const focused = chat.document.activeElement;
+				assert.equal(focused?.closest('[data-testid="question-dock"]') != null, live);
+			} finally { await chat.close(); }
+		});
+	}
 });
 
 describe("sideOpenMessage", () => {

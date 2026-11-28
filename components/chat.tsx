@@ -324,6 +324,18 @@ export function Chat({
 		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
 
 	const controller = useOptionalInteractionLayers();
+	// SPLIT SCREEN, conversation window (decisions 3, 4, 11; design call
+	// "Shortcuts that focus or act on the dock do nothing in the
+	// conversation window while split"): the whole dock lives in the split
+	// window. Transcript actions that would fill it are handed over (cite,
+	// plan comment, side questions), and the shortcuts whose effect lands in
+	// the dock are inert here: dictation (useDictation's `disabled`), the
+	// Esc ladder's dock rungs (escAbortTarget's `dockElsewhere`) and Enter
+	// for the next problem (`nextReady`). Tab's field cycle needs no gate:
+	// it gathers dock fields from the live DOM, and none are mounted here.
+	const splitConversation = useSplitRole() === "conversation";
+	const splitConversationRef = useRef(splitConversation);
+	splitConversationRef.current = splitConversation;
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
 	const pathname = usePathname();
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef });
@@ -491,6 +503,7 @@ export function Chat({
 			const target = escAbortTarget({
 				abortAsk: abortAskRef.current !== null,
 				sideThread: sideThreadOpenRef.current,
+				dockElsewhere: splitConversationRef.current,
 				mermaidFocus: mermaidFocusRef.current !== null || figureFocusRef.current !== null,
 				planOpen: planOpenRef.current,
 				setupOpen: setupOpenRef.current,
@@ -996,7 +1009,7 @@ export function Chat({
 		// Ref-first (see textRef): the join is computed from the mirror so a
 		// send resuming after `await finish()` reads the dictated tail.
 		append: (t) => { if (!pluginOwnsDock) applyText(joinDictation(textRef.current, t)); },
-		disabled: pluginOwnsDock && !pluginMicAvailable,
+		disabled: splitConversation || (pluginOwnsDock && !pluginMicAvailable),
 	});
 	const dictation: Dictation = { ...recording,
 		phase: recording.destinationId === "main" ? recording.phase : "idle",
@@ -1030,11 +1043,9 @@ export function Chat({
 		document.addEventListener("focusin", remember);
 		return () => document.removeEventListener("focusin", remember);
 	}, [cycleChatFields]);
-	// SPLIT SCREEN, conversation window (decisions 3, 4, 11): the whole dock
-	// lives in the split window, so a cite or plan comment lands in ITS
-	// message box (no comment popover here: that popover edits a chip in a
-	// box this window does not have) and side questions open there.
-	const splitConversation = useSplitRole() === "conversation";
+	// Split conversation window: a cite or plan comment lands in the split
+	// window's message box (no comment popover here: that popover edits a
+	// chip in a box this window does not have).
 	const forwardLink = useMemo(
 		() => (splitConversation ? (link: string) => splitStore().send({ type: "insert-link", chatId, link }) : undefined),
 		[splitConversation, chatId],
@@ -1178,8 +1189,10 @@ export function Chat({
 	/* THE PRACTICE PAUSE (owner round 16): between problems — practice
 	 * kind, nothing active, nothing in flight, and at least one problem
 	 * has ever been posed (the fresh session's opening turn is owed, not
-	 * the move-on). Enter-on-empty and the Next chip both key on it. */
+	 * the move-on). Enter-on-empty and the Next chip both key on it.
+	 * Never in the split conversation window: the move-on is the dock's. */
 	const nextReady =
+		!splitConversation &&
 		kind === "practice" &&
 		!pending &&
 		!pluginOwnsDock &&
@@ -2394,6 +2407,10 @@ export function escAbortTarget(s: {
 	/** An open side thread (#16, F11): Esc closes (and commits) it before
 	 *  anything else on the ladder. */
 	sideThread?: boolean;
+	/** The split screen's conversation window: the dock (question, problem,
+	 *  side thread, Stop) lives in the other window, so Esc here reaches
+	 *  only this window's own overlays — every dock rung resolves to none. */
+	dockElsewhere?: boolean;
 	mermaidFocus: boolean;
 	planOpen: boolean;
 	setupOpen: boolean;
@@ -2407,10 +2424,11 @@ export function escAbortTarget(s: {
 	busy: boolean;
 }): EscAbortTarget {
 	if (s.abortAsk) return null; // the popup's own Esc — claimed by the dialog
-	if (s.sideThread) return "side-thread";
+	if (s.sideThread && !s.dockElsewhere) return "side-thread";
 	if (s.mermaidFocus) return "mermaid";
 	if (s.planOpen) return "plan";
 	if (s.setupOpen) return "setup";
+	if (s.dockElsewhere) return null;
 	if (s.pending) return "question";
 	if (s.problem) return "problem";
 	if (s.busy) return "turn";
