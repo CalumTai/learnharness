@@ -20,10 +20,10 @@ function question(kind: "quiz" | "ask", id: string): QuestionData {
 	};
 }
 
-test("quiz options keep the teacher's order; letters map back to authored positions without changing grading", () => {
+test("letters map back to authored positions without changing the seeded permutation or grading", () => {
 	const q = question("quiz", "q2");
-	assert.deepEqual(q.options, normalizeOptions(authored), "never shuffled");
-	assert.deepEqual({ ...q.optionOrder }, { A: 1, B: 2, C: 3 });
+	assert.deepEqual(q.options, shuffleOptions(normalizeOptions(authored), seededRandom(q.id)));
+	assert.notDeepEqual(q.options, normalizeOptions(authored), "exercise a nonidentity shuffle");
 	for (const [i, option] of q.options.entries()) {
 		const letter = String.fromCharCode(65 + i);
 		assert.equal(authored[q.optionOrder![letter]! - 1]!.value, option.value);
