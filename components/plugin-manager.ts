@@ -5,6 +5,7 @@ import type {
 } from "@/src/core";
 
 import { preparePluginShortcut, copyPluginSubmissionTarget, preparePluginSubmissionInterceptor, type PluginSubmissionInterceptor, type PluginSubmissionTarget } from "../src/core/index.ts";
+import type { SplitRole } from "./split-window.ts";
 import { orderSubmissionInterceptors, type SubmissionInterceptorRegistration } from "./plugin-submission-runner.ts";
 
 export type PluginMount = (container: HTMLElement, signal: AbortSignal) => ReturnType<PluginView["mount"]>;
@@ -81,6 +82,8 @@ export interface PluginHost {
 	 * is activated. A second window running every plugin's frontend would compete with
 	 * the main window for per-window state such as a plugin's active session. */
 	onlyPlugin?(): string | undefined;
+	/** Desktop only: the lesson dock's split-window state. Without it the plugin API reports "unavailable". */
+	split?: { role(): SplitRole; toggle(): void; subscribe(listener: () => void): () => void };
 	createUi?(options: { signal: AbortSignal; pluginId?: string; onError: (error: unknown) => void }): import("@/src/core/plugin-ui").PluginUi;
 	style?(url: string, onError: () => void): PluginCleanup;
 }
@@ -478,6 +481,24 @@ export class PluginFrontendManager {
 				openViewInWindow: id => {
 					if (!this.current(life)) return;
 					if (!this.host.openViewWindow?.(info.id, id)) this.host.navigate(pluginViewPath(info.id, id));
+				},
+				toggleSplitWindow: () => {
+					if (!this.current(life)) return;
+					const split = this.host.split;
+					if (!split) return;
+					const role = split.role();
+					if (role === "unavailable" || role === "dock") return;
+					split.toggle();
+				},
+				splitRole: () => this.host.split?.role() ?? "unavailable",
+				onSplitChange: listener => {
+					const split = this.host.split;
+					if (!split || !this.current(life)) return () => {};
+					const unsubscribe = split.subscribe(() => {
+						if (!this.current(life)) return;
+						try { listener(); } catch (error) { this.report(life, error); }
+					});
+					return this.addCleanup(life, unsubscribe);
 				},
 				openSettings: () => { if (this.current(life)) this.host.openSettings?.(info.id); },
 			},

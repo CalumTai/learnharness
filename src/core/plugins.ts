@@ -365,6 +365,12 @@ export interface PluginFrontendContext {
 		 * open). In a plain browser, where no desktop bridge exists, it navigates
 		 * this window like openView. */
 		openViewInWindow(id: string): void;
+		/** Open the detached dock window for this window's lesson, or end the split. No-op when splitRole() is "unavailable" or "dock". */
+		toggleSplitWindow(): void;
+		/** Which side of a split this window is. "unavailable" without the desktop bridge. */
+		splitRole(): "unavailable" | "none" | "conversation" | "dock";
+		/** Called after splitRole() changes. Returns an unsubscribe; also ends with this activation. */
+		onSplitChange(listener: () => void): () => void;
 		/** Open this plugin's dedicated Settings page, not package management. */
 		openSettings(): void;
 	};

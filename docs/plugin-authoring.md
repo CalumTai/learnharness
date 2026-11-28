@@ -89,6 +89,7 @@ a plugin.
 | Transform learner input or attach images | `registerSubmissionInterceptor`; [session extensions](plugin-session-extension-contract.md) |
 | Cover the current page body | `ctx.ui.openSurface`; [surface contract](plugin-session-extension-contract.md#8-public-surface-contract) |
 | Render code fences or tool results | `registerCodeBlock`, `registerToolRenderer` below |
+| Move the lesson dock to a second window | `ctx.app.toggleSplitWindow`, `splitRole`, `onSplitChange` |
 | Display a controlled hierarchy | `ctx.ui.mountTree`; [tree contract](plugin-tree-contract.md) |
 | Convert an uploaded PDF/text file | Frontend `ctx.documents.toMarkdown` below |
 | Read saved learning records | Backend `ctx.learning` below |
@@ -259,6 +260,14 @@ surfaces are separate overlay siblings, not children of the background scroll vi
 `ctx.app` exposes `pathname()`, `openSession(id)`, `openHome()`, `openView(id)` and
 `openSettings()`; the latter two target this plugin. It exposes no private React context
 or graph-selection internals.
+
+`ctx.app.splitRole()` reports which side of a split-screen lesson this window is:
+`"conversation"` (the window showing the transcript), `"dock"` (the second window holding
+the lesson dock), `"none"` (no split yet), or `"unavailable"` (no desktop app).
+`ctx.app.toggleSplitWindow()` opens the dock window for the current lesson, or ends the
+split; it does nothing when the role is `"unavailable"` or `"dock"`. `ctx.app.onSplitChange(listener)`
+runs after the role changes and returns an unsubscribe; it also ends when the plugin is
+disabled. Without the desktop app these methods are inert: the role stays `"unavailable"`.
 
 ### Actions
 

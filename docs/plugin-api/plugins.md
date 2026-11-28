@@ -697,6 +697,9 @@ export interface PluginFrontendContext {
         openHome(): void;
         openView(id: string): void;
         openViewInWindow(id: string): void;
+        toggleSplitWindow(): void;
+        splitRole(): "unavailable" | "none" | "conversation" | "dock";
+        onSplitChange(listener: () => void): () => void;
         openSettings(): void;
     };
 }
@@ -733,6 +736,9 @@ export interface PluginFrontendContext {
 - [app.openHome](#pluginfrontendcontext-appopenhome)
 - [app.openView](#pluginfrontendcontext-appopenview)
 - [app.openViewInWindow](#pluginfrontendcontext-appopenviewinwindow)
+- [app.toggleSplitWindow](#pluginfrontendcontext-apptogglesplitwindow)
+- [app.splitRole](#pluginfrontendcontext-appsplitrole)
+- [app.onSplitChange](#pluginfrontendcontext-apponsplitchange)
 - [app.openSettings](#pluginfrontendcontext-appopensettings)
 
 ### PluginFrontendContext manifest
@@ -1077,6 +1083,9 @@ app: {
     openHome(): void;
     openView(id: string): void;
     openViewInWindow(id: string): void;
+    toggleSplitWindow(): void;
+    splitRole(): "unavailable" | "none" | "conversation" | "dock";
+    onSplitChange(listener: () => void): () => void;
     openSettings(): void;
 };
 ```
@@ -1144,6 +1153,40 @@ openViewInWindow(id: string): void;
 | `id` | `string` |
 
 **Returns:** `void`.
+
+### PluginFrontendContext app.toggleSplitWindow
+
+Open the detached dock window for this window's lesson, or end the split. No-op when splitRole() is "unavailable" or "dock".
+
+```ts
+toggleSplitWindow(): void;
+```
+
+**Returns:** `void`.
+
+### PluginFrontendContext app.splitRole
+
+Which side of a split this window is. "unavailable" without the desktop bridge.
+
+```ts
+splitRole(): "unavailable" | "none" | "conversation" | "dock";
+```
+
+**Returns:** `"unavailable" \| "none" \| "conversation" \| "dock"`.
+
+### PluginFrontendContext app.onSplitChange
+
+Called after splitRole() changes. Returns an unsubscribe; also ends with this activation.
+
+```ts
+onSplitChange(listener: () => void): () => void;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `listener` | `() => void` |
+
+**Returns:** `() => void`.
 
 ### PluginFrontendContext app.openSettings
 

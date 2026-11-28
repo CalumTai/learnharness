@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { SERVER_EVENT_TYPES, type PluginFrontendModule, type ServerEvent } from "@/src/core";
 import { useNotifyHub } from "@/components/server-events";
 import { PluginFrontendManager, type PluginHost, type PluginMount, type PluginSnapshot } from "@/components/plugin-manager";
+import { splitLessonId, splitStore } from "@/components/split-window";
 import { createPluginUiStore, PluginUiHost } from "@/components/plugin-ui-host";
 import { BUILTIN_MERMAID_LANGUAGE, reservedToolRendererNames } from "@/components/plugin-renderers";
 
@@ -91,6 +92,11 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 					if (!window.lh?.openPluginWindow || new URLSearchParams(window.location.search).has("lhWindow")) return false;
 					window.lh.openPluginWindow(pluginId, viewId);
 					return true;
+				},
+				split: {
+					role: () => splitStore().role(),
+					toggle: () => splitStore().toggle(splitLessonId(window.location.pathname)),
+					subscribe: listener => splitStore().subscribe(listener),
 				},
 				openSettings: pluginId => window.dispatchEvent(new CustomEvent("lh:open-plugin-settings", { detail: pluginId })),
 				style: (url, onError) => {
