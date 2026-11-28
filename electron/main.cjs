@@ -28,6 +28,7 @@ const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog }
 const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
+const { createSplitController } = require("./split-window.cjs");
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
 const { desktopAPIHeaders } = require("./desktop-api.cjs");
@@ -890,6 +891,26 @@ async function main() {
 		win.setSize(960, 720);
 		pluginWindows.set(key, win);
 		win.once("closed", () => { if (pluginWindows.get(key) === win) pluginWindows.delete(key); });
+	});
+	// Split screen: the lesson's dock in a second window (electron/split-window.cjs).
+	let splitController;
+	const split = () => splitController ??= createSplitController({
+		origin: new URL(url).origin,
+		createWindow,
+		notify: (win, channel, payload) => { if (!win.isDestroyed()) win.webContents.send(channel, payload); },
+	});
+	const trustedSplitSender = event => trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) && trustedSender(event, new URL(url).origin, BrowserWindow);
+	ipcMain.handle("lh:split:role", event => {
+		if (!trustedSplitSender(event)) return "none";
+		return split().roleOf(BrowserWindow.fromWebContents(event.sender));
+	});
+	ipcMain.on("lh:split:toggle", (event, chatId) => {
+		if (!trustedSplitSender(event)) return;
+		split().toggle(BrowserWindow.fromWebContents(event.sender), typeof chatId === "string" ? chatId : null);
+	});
+	ipcMain.on("lh:split:send", (event, message) => {
+		if (!trustedSplitSender(event)) return;
+		split().relay(BrowserWindow.fromWebContents(event.sender), message);
 	});
 	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url); };
 	app.on("activate", () => {

@@ -63,6 +63,7 @@ const STORAGE_KEY = "lh:sidebar-open";
 import type { ChatGPTControlBridge, NativeSubscriptionControlBridge } from "@/src/core";
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
+import type { SplitMessage, SplitRole } from "@/components/split-window";
 const SIDEBAR_AUTOCLOSE = 928;
 
 // Module scope, guarded for SSR (the server has no navigator).
@@ -88,6 +89,14 @@ declare global {
 			expandWindow: () => void;
 			/** Open a plugin view in its own desktop window. */
 			openPluginWindow?: (pluginId: string, viewId: string) => void;
+			/** Split screen: the lesson's dock in a second window. */
+			split?: {
+				role(): Promise<Exclude<SplitRole, "unavailable">>;
+				toggle(chatId: string | null): void;
+				send(message: SplitMessage): void;
+				onRole(cb: (role: Exclude<SplitRole, "unavailable">) => void): () => void;
+				onMessage(cb: (message: SplitMessage) => void): () => void;
+			};
 			/** Native chrome follows the active theme (theme wave): main sets
 			 *  themeSource and repaints the window background / overlay. */
 			setAppearance?: (a: { mode: ThemeMode; background: string }) => void;

@@ -96,6 +96,22 @@ contextBridge.exposeInMainWorld("lh", {
 	// Open one of a plugin's own views in a separate app window.
 	openPluginWindow: (pluginId, viewId) => ipcRenderer.send("lh:open-plugin-window", { pluginId, viewId }),
 	setAppearance: (a) => ipcRenderer.send("lh:appearance", a),
+	// Split screen: a second window holds the lesson's dock.
+	split: {
+		role: () => ipcRenderer.invoke("lh:split:role"),
+		toggle: (chatId) => ipcRenderer.send("lh:split:toggle", chatId),
+		send: (message) => ipcRenderer.send("lh:split:send", message),
+		onRole: (cb) => {
+			const listener = (_event, role) => cb(role);
+			ipcRenderer.on("lh:split:changed", listener);
+			return () => ipcRenderer.removeListener("lh:split:changed", listener);
+		},
+		onMessage: (cb) => {
+			const listener = (_event, message) => cb(message);
+			ipcRenderer.on("lh:split:message", listener);
+			return () => ipcRenderer.removeListener("lh:split:message", listener);
+		},
+	},
 	onZoom: (cb) => {
 		const listener = (_event, factor) => cb(factor);
 		ipcRenderer.on("lh:zoom", listener);
