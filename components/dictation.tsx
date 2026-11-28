@@ -116,7 +116,7 @@ export const DICTATION_ACTIVE_ELSEWHERE = "Dictation is active elsewhere";
 // window-wide owner, synchronously, before settings/mic/token awaits.
 let recordingOwner: symbol | null = null;
 let recordingTarget: ((text: string) => unknown) | null = null;
-const controllers = new Map<symbol, { primary: boolean; toggle: () => void; cancel: () => void }>();
+const controllers = new Map<symbol, { primary: boolean; toggle: () => void; cancel: () => void; finish: () => Promise<void> }>();
 function toggleGlobalDictation() {
 	if (dispatchFocusedPluginShortcut("toggle-dictation")) return;
 	for (const controller of controllers.values()) {
@@ -129,7 +129,13 @@ function toggleGlobalDictation() {
 function cancelGlobalDictation() {
 	if (recordingOwner) controllers.get(recordingOwner)?.cancel();
 }
-function registerController(id: symbol, controller: { primary: boolean; toggle: () => void; cancel: () => void }) {
+/** Finish the window's live run, whichever controller owns it: its text
+ *  lands in that run's own destination (the split screen hands the dock to
+ *  another window, and no run may keep recording without its indicator). */
+export function finishActiveDictation(): Promise<void> {
+	return (recordingOwner && controllers.get(recordingOwner)?.finish()) || Promise.resolve();
+}
+function registerController(id: symbol, controller: { primary: boolean; toggle: () => void; cancel: () => void; finish: () => Promise<void> }) {
 	if (controllers.size === 0) {
 		window.addEventListener("lh:kbd-toggle-dictation", toggleGlobalDictation);
 		window.addEventListener("lh:kbd-cancel-dictation", cancelGlobalDictation);
@@ -871,7 +877,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 			cleanup(false);
 		};
 	}, [cleanup]);
-	useEffect(() => registerController(owner, { primary, toggle, cancel }), [owner, primary, toggle, cancel]);
+	useEffect(() => registerController(owner, { primary, toggle, cancel, finish: finishCurrent }), [owner, primary, toggle, cancel, finishCurrent]);
 
 	return {
 		phase,

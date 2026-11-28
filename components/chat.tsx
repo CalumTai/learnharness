@@ -47,7 +47,7 @@ import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { useAppearance } from "@/components/settings/appearance";
 import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type QuestionLayout } from "@/components/question-layout";
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
-import { DictationBar, finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
+import { DictationBar, finishActiveDictation, finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -327,12 +327,14 @@ export function Chat({
 	// SPLIT SCREEN, conversation window (decisions 3, 4, 11; design call
 	// "Shortcuts that focus or act on the dock do nothing in the
 	// conversation window while split"): the whole dock lives in the split
-	// window. Transcript actions that would fill it are handed over (cite,
-	// plan comment, side questions), and the shortcuts whose effect lands in
-	// the dock are inert here: dictation (useDictation's `disabled`), the
-	// Esc ladder's dock rungs (escAbortTarget's `dockElsewhere`) and Enter
-	// for the next problem (`nextReady`). Tab's field cycle needs no gate:
-	// it gathers dock fields from the live DOM, and none are mounted here.
+	// window. Pointer actions that would fill it are handed over (cite,
+	// plan comment, side-question buttons), and the shortcuts whose effect
+	// lands in the dock are inert here: dictation (useDictation's `disabled`; a run
+	// live at the switch is finished), the Esc ladder's dock rungs
+	// (escAbortTarget's `dockElsewhere`), Enter for the next problem
+	// (`nextReady`) and mod+J (toggleQuestionThread). The dock itself stays
+	// mounted but hidden and inert (DockOverlay `hidden`), so its own keys and
+	// Tab's field cycle stand down through the interaction gate.
 	const splitConversation = useSplitRole() === "conversation";
 	const splitConversationRef = useRef(splitConversation);
 	splitConversationRef.current = splitConversation;
@@ -1011,6 +1013,12 @@ export function Chat({
 		append: (t) => { if (!pluginOwnsDock) applyText(joinDictation(textRef.current, t)); },
 		disabled: splitConversation || (pluginOwnsDock && !pluginMicAvailable),
 	});
+	// Split screen: the dictation strip is in the hidden dock now, so a run
+	// still live when this window becomes the conversation window is finished
+	// (its text lands in its own draft), never left recording unseen.
+	useEffect(() => {
+		if (splitConversation) void finishActiveDictation().catch(() => {});
+	}, [splitConversation]);
 	const dictation: Dictation = { ...recording,
 		phase: recording.destinationId === "main" ? recording.phase : "idle",
 		active: recording.destinationId === "main" && recording.active,
@@ -1113,10 +1121,10 @@ export function Chat({
 	const closeSideThreadRef = useRef(closeSideThread);
 	closeSideThreadRef.current = closeSideThread;
 	const toggleQuestionThread = useCallback(() => {
-		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
-		// Split conversation window: no thread is shown here to close (one
-		// left open before the split stays hidden), so the shortcut forwards.
-		if (sideThreadOpenRef.current && !splitConversation) closeSideThreadRef.current();
+		// Split conversation window: a dock shortcut, so inert here (only the
+		// pointer entry points forward a side question).
+		if (splitConversation || !isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
+		if (sideThreadOpenRef.current) closeSideThreadRef.current();
 		else openSideThread({ anchor: { kind: "composer" }, questionCallId: pendingRef.current?.toolCallId });
 	}, [controller, openSideThread, splitConversation]);
 	useEffect(() => {
@@ -2130,10 +2138,14 @@ export function Chat({
 				    anchored to the dock block's top edge, so it rides every
 				    height morph (typing, a question growing the band, the
 				    fold) and NEVER overlaps the composer.
-				    Split conversation window: the dock is in the split window;
-				    the same scroll-down button stays, alone at the column's
-				    bottom (its default anchor). */}
-				{splitConversation ? <ConversationScrollButton /> : <DockOverlay
+				    Split conversation window: the dock works in the split
+				    window. This one stays MOUNTED (same slot, same props) but
+				    hidden and inert, so drafts typed before the split survive
+				    it; the same scroll-down button stands alone at the
+				    column's bottom (its default anchor), rendered after the dock
+				    so the dock keeps its child index (and its useId values). */}
+				<DockOverlay
+					hidden={splitConversation}
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
@@ -2249,7 +2261,8 @@ export function Chat({
 						// raw side updates with this main answer.
 						send();
 					}}
-				/>}
+				/>
+				{splitConversation && <ConversationScrollButton />}
 				</Conversation>
 				{/* Split conversation window: side threads open in the split
 				    window (openSideThread forwards), never here. */}
@@ -2514,6 +2527,7 @@ export function DockOverlay({
 	dictationCancel,
 	setupCta,
 	queuedSteers,
+	hidden,
 }: {
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
@@ -2591,6 +2605,12 @@ export function DockOverlay({
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
+	/** Split screen, conversation window: kept mounted, so unsent drafts
+	 *  survive the split, but not displayed, focusable or announced. The
+	 *  interaction gate (isInteractionElementVisible) also reads these
+	 *  attributes, so the dock's own key handlers stand down. Unset: the
+	 *  root renders exactly as before. */
+	hidden?: boolean;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
@@ -3002,7 +3022,7 @@ export function DockOverlay({
 	});
 
 	return (
-		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
+		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }} hidden={hidden || undefined} inert={hidden || undefined} aria-hidden={hidden ? "true" : undefined}>
 			<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
 			<div ref={blockRef} className="relative bg-background pb-5">
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>

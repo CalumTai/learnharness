@@ -3,6 +3,7 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Chat } from "../components/chat.tsx";
+import { isDictationActive } from "../components/dictation-state.ts";
 import { sideOpenMessage, splitStore, type SplitMessage } from "../components/split-window.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
@@ -43,33 +44,66 @@ const practicePause: LhMessage[] = [
 	assistant("done", [{ type: "text", text: "Well done." }], "stop"),
 ];
 
-// Dictation's first real step is asking for the microphone: count the asks.
+// A teach-phase check: probe concluded, then a nodeId-tagged check quiz,
+// which waits behind its reveal with the reading-thinking field.
+const teachCheck: LhMessage[] = [
+	assistant("probe", [{ type: "toolCall", id: "pd", name: "probe_done", arguments: { summary: "Knows algebra" } }], "toolUse"),
+	toolResult("pd", "probe_done"),
+	assistant("teach", [
+		{ type: "text", text: "A synthetic passage about roots." },
+		{ type: "toolCall", id: "check", name: "quiz", arguments: { type: "check", nodeId: "roots", question: "Which is a root of x^2 - 1?", options: [{ label: "One", value: "one" }, { label: "Two", value: "two" }], correctAnswer: "one", explanation: "Fixture" } },
+	], "toolUse"),
+];
+
+// Dictation's first real step is asking for the microphone. "deny" ends the
+// run at once; "grant" hands over a fake stream and then never finishes the
+// audio graph, so the run stays live (recording, no indicator needed).
+let microphone: "deny" | "grant" = "deny";
 let microphoneAsks = 0;
-const deniedMicrophone = { getUserMedia: async () => { microphoneAsks += 1; throw new DOMException("fixture", "NotAllowedError"); } };
+let trackStops = 0;
+let microphoneAsked: Promise<void> = Promise.resolve();
+let markAsked = () => {};
+const fakeMicrophone = {
+	getUserMedia: async () => {
+		microphoneAsks += 1;
+		markAsked();
+		if (microphone === "deny") throw new DOMException("fixture", "NotAllowedError");
+		return { getTracks: () => [{ stop: () => { trackStops += 1; } }] };
+	},
+};
 
 async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { kind?: "teach" | "practice" } = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+	const savedRect = Object.getOwnPropertyDescriptor(globalThis, "DOMRect");
 	const restoreGlobals = () => {
 		if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");
 		if (savedNavigator) Object.defineProperty(globalThis, "navigator", savedNavigator); else Reflect.deleteProperty(globalThis, "navigator");
+		if (savedRect) Object.defineProperty(globalThis, "DOMRect", savedRect); else Reflect.deleteProperty(globalThis, "DOMRect");
 	};
 	Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
-	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { ...globalThis.navigator, mediaDevices: deniedMicrophone } });
+	// The side-thread popover's fallback anchor when no composer is mounted.
+	Object.defineProperty(globalThis, "DOMRect", { configurable: true, value: class { constructor(public x = 0, public y = 0, public width = 0, public height = 0) {} get left() { return this.x; } get top() { return this.y; } get right() { return this.x + this.width; } get bottom() { return this.y + this.height; } } });
+	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { ...globalThis.navigator, mediaDevices: fakeMicrophone } });
+	microphone = "deny";
 	microphoneAsks = 0;
+	trackStops = 0;
+	microphoneAsked = new Promise((resolve) => { markAsked = resolve; });
 	const requests: { url: string; method: string }[] = [];
 	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} />, {
 		pathname: "/chat/one",
 		prepareDom(dom) {
 			const prototype = dom.window.HTMLElement.prototype;
 			const saved = [
-				[dom.window, "location"], [dom.window, "localStorage"], [dom.window, "lh"], [prototype, "getAnimations"], [prototype, "offsetWidth"],
+				[dom.window, "location"], [dom.window, "localStorage"], [dom.window, "lh"], [prototype, "getAnimations"], [prototype, "animate"], [prototype, "offsetWidth"],
 			].map(([object, key]) => ({ object: object as object, key: key as string, descriptor: Object.getOwnPropertyDescriptor(object, key as string) }));
 			const values = new Map<string, string>();
 			Object.defineProperty(dom.window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
 			Object.defineProperty(dom.window, "localStorage", { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } });
 			Object.defineProperty(dom.window, "lh", { configurable: true, value: { split: bridge } });
 			Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
+			// The dock's fold/reveal morphs: an already-finished animation.
+			Object.defineProperty(prototype, "animate", { configurable: true, value: () => ({ playState: "finished", currentTime: null, effect: null, finished: Promise.resolve(), cancel() {}, finish() {} }) });
 			Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });
 			splitStore();
 			assert.ok(pushRole, "the store listens to the bridge");
@@ -92,6 +126,16 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { ki
 		...fixture,
 		// Booleans, not elements: a failing assertion must not inspect a linkedom node.
 		has: (testid: string) => fixture.document.querySelector(`[data-testid="${testid}"]`) !== null,
+		/** Mounted, but inside a subtree that is hidden, inert and out of the accessibility tree. */
+		hiddenInert: (testid: string) => fixture.document.querySelector(`[data-testid="${testid}"]`)?.closest('[hidden][inert][aria-hidden="true"]') != null,
+		/** Inside any hidden, inert or aria-hidden ancestor at all. */
+		concealed: (testid: string) => fixture.document.querySelector(`[data-testid="${testid}"]`)?.closest('[hidden], [inert], [aria-hidden="true"]') != null,
+		field: (testid: string) => fixture.document.querySelector<HTMLElement>(`[data-testid="${testid}"] [data-file-path-input]`),
+		async type(testid: string, value: string) {
+			const editor = fixture.document.querySelector<HTMLElement>(`[data-testid="${testid}"] [data-file-path-input]`);
+			assert.ok(editor, `${testid} is mounted`);
+			await act(async () => { editor.textContent = value; editor.dispatchEvent(new window.Event("input", { bubbles: true })); });
+		},
 		spacerHeight: () => fixture.document.querySelector<HTMLElement>('[data-testid="dock-spacer"]')?.style.height,
 		sideButtons: () => Array.from(fixture.document.querySelectorAll<HTMLElement>('[data-testid="side-conversation-button"]')),
 		posts: () => requests.filter((request) => request.method === "POST").map((request) => request.url),
@@ -114,22 +158,23 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { ki
 }
 
 describe("conversation window while split", () => {
-	it("renders the transcript with no dock, no side thread and a 24px tail", async () => {
+	it("keeps the dock mounted but hidden and inert, with no side thread and a 24px tail", async () => {
 		const chat = await mountChat("conversation", questioned);
 		try {
 			assert.ok(chat.document.body.textContent?.includes("A synthetic passage about roots."), "the transcript is shown");
-			assert.equal(chat.has("composer"), false);
-			assert.equal(chat.has("question-dock"), false);
+			assert.equal(chat.hiddenInert("question-dock"), true);
+			assert.equal(chat.document.activeElement?.closest('[data-testid="question-dock"]') != null, false, "the hidden dock takes no focus");
 			assert.equal(chat.has("side-thread-panel"), false);
+			assert.equal(chat.has("side-thread-popover"), false);
 			assert.equal(chat.spacerHeight(), "24px");
 			assert.ok(chat.sideButtons().length > 0, "side-conversation buttons stay");
 		} finally { await chat.close(); }
 	});
 
-	it("shows no composer with nothing pending", async () => {
+	it("keeps the composer mounted but hidden and inert with nothing pending", async () => {
 		const chat = await mountChat("conversation", lesson);
 		try {
-			assert.equal(chat.has("composer"), false);
+			assert.equal(chat.hiddenInert("composer"), true);
 			assert.equal(chat.spacerHeight(), "24px");
 		} finally { await chat.close(); }
 	});
@@ -147,20 +192,11 @@ describe("conversation window while split", () => {
 		} finally { await chat.close(); }
 	});
 
-	it("the side-question shortcut forwards the pending question", async () => {
-		const chat = await mountChat("conversation", questioned);
-		try {
-			sent.length = 0;
-			await act(async () => { window.dispatchEvent(new window.CustomEvent(kbdEventForAction("toggle-question-thread"))); });
-			assert.deepEqual(sent, [{ type: "side-open", chatId: "one", questionCallId: "pending" }]);
-			assert.equal(chat.has("side-thread-popover"), false);
-		} finally { await chat.close(); }
-	});
-
 	it("keeps the scroll-down button, shown once the learner leaves the bottom", async () => {
 		const chat = await mountChat("conversation", lesson);
 		try {
-			// The button is a direct child of the column (no dock to sit in).
+			// The lone button is a direct child of the column; the dock's own
+			// button stays inside the hidden dock.
 			const shown = () => chat.document.querySelector('[role="log"] > button') !== null;
 			assert.equal(shown(), false, "hidden at the bottom");
 			const scroller = chat.document.querySelector<HTMLElement>('[role="log"] > div[style*="scrollbar-gutter"]');
@@ -176,28 +212,44 @@ describe("conversation window while split", () => {
 		} finally { await chat.close(); }
 	});
 
-	it("ending the split brings the dock back with the question still pending", async () => {
+	it("ending the split shows the dock again with the question still pending", async () => {
 		const chat = await mountChat("conversation", questioned);
 		try {
-			assert.equal(chat.has("question-dock"), false);
+			assert.equal(chat.hiddenInert("question-dock"), true);
 			await act(async () => { pushRole!("none"); });
 			assert.equal(chat.has("question-dock"), true);
+			assert.equal(chat.concealed("question-dock"), false);
 			assert.notEqual(chat.spacerHeight(), "24px");
 		} finally { await chat.close(); }
 	});
 
-	it("a thread left open before the split stays hidden, and the shortcut still forwards", async () => {
+	it("drafts typed before the split are still there when it ends", async () => {
+		const chat = await mountChat("none", teachCheck);
+		try {
+			await chat.click(chat.document.querySelector<HTMLElement>('[data-testid="teach-check-reveal"]')!);
+			await chat.type("reading-thinking-field", "reading draft");
+			await chat.type("thinking-field", "question draft");
+			await act(async () => { pushRole!("conversation"); });
+			assert.equal(chat.hiddenInert("reading-thinking-field"), true);
+			assert.equal(chat.hiddenInert("thinking-field"), true);
+			await act(async () => { pushRole!("none"); });
+			assert.equal(chat.concealed("thinking-field"), false);
+			assert.equal(chat.field("reading-thinking-field")?.textContent, "reading draft");
+			assert.equal(chat.field("thinking-field")?.textContent, "question draft");
+		} finally { await chat.close(); }
+	});
+
+	it("a thread left open before the split is hidden during it and back after it", async () => {
 		const chat = await mountChat("none", questioned);
 		try {
-			sent.length = 0;
 			const [button] = chat.sideButtons();
 			assert.ok(button, "the passage has a side-question button");
 			await chat.click(button);
 			assert.equal(chat.has("side-thread-popover"), true);
 			await act(async () => { pushRole!("conversation"); });
 			assert.equal(chat.has("side-thread-popover"), false);
-			await act(async () => { window.dispatchEvent(new window.CustomEvent(kbdEventForAction("toggle-question-thread"))); });
-			assert.deepEqual(sent, [{ type: "side-open", chatId: "one", questionCallId: "pending" }]);
+			await act(async () => { pushRole!("none"); });
+			assert.equal(chat.has("side-thread-popover"), true);
 		} finally { await chat.close(); }
 	});
 });
@@ -207,6 +259,7 @@ describe("unsplit window", () => {
 		const chat = await mountChat("none", lesson);
 		try {
 			assert.equal(chat.has("composer"), true, "the dock is never missing from both windows");
+			assert.equal(chat.concealed("composer"), false, "no hidden or inert wrapper unsplit");
 		} finally { await chat.close(); }
 	});
 
@@ -214,6 +267,7 @@ describe("unsplit window", () => {
 		const chat = await mountChat("none", questioned);
 		try {
 			assert.equal(chat.has("question-dock"), true);
+			assert.equal(chat.concealed("question-dock"), false, "no hidden or inert wrapper unsplit");
 		} finally { await chat.close(); }
 	});
 
@@ -240,9 +294,26 @@ describe("dock shortcuts", () => {
 		it(`mod+D ${live ? "starts" : "does not start"} dictation (${role})`, async () => {
 			const chat = await mountChat(role, lesson);
 			try {
-				await chat.shortcut("toggle-dictation");
-				await settle();
+				// A run claims the window's capture synchronously, before its
+				// first await: read the claim in the same tick as the shortcut.
+				let claimed = false;
+				await act(async () => {
+					window.dispatchEvent(new window.CustomEvent(kbdEventForAction("toggle-dictation")));
+					claimed = isDictationActive();
+				});
+				assert.equal(claimed, live);
+				if (live) await microphoneAsked;
 				assert.equal(microphoneAsks, live ? 1 : 0);
+			} finally { await chat.close(); }
+		});
+
+		it(`mod+J ${live ? "opens" : "does nothing with"} the question's side thread (${role})`, async () => {
+			const chat = await mountChat(role, questioned);
+			try {
+				sent.length = 0;
+				await chat.shortcut("toggle-question-thread");
+				assert.deepEqual(sent, []);
+				assert.equal(chat.has("side-thread-popover"), live);
 			} finally { await chat.close(); }
 		});
 
@@ -272,6 +343,29 @@ describe("dock shortcuts", () => {
 			} finally { await chat.close(); }
 		});
 	}
+});
+
+describe("dictation when the split starts", () => {
+	it("a live run is finished, releasing the microphone", async () => {
+		const savedAudio = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
+		// The capture graph never finishes loading, so the run stays live.
+		Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: class { state = "running"; audioWorklet = { addModule: () => new Promise(() => {}) }; } });
+		const chat = await mountChat("none", lesson);
+		try {
+			microphone = "grant";
+			await chat.shortcut("toggle-dictation");
+			await microphoneAsked;
+			await act(async () => {});
+			assert.equal(isDictationActive(), true, "recording");
+			await act(async () => { pushRole!("conversation"); });
+			assert.equal(trackStops, 1, "the microphone is released");
+			assert.equal(isDictationActive(), false);
+			assert.equal(chat.document.activeElement?.closest('[data-testid="composer"]') != null, false, "the hidden composer takes no focus at the run's end");
+		} finally {
+			await chat.close();
+			if (savedAudio) Object.defineProperty(globalThis, "AudioContext", savedAudio); else Reflect.deleteProperty(globalThis, "AudioContext");
+		}
+	});
 });
 
 describe("sideOpenMessage", () => {
