@@ -22,6 +22,8 @@ export function activate(ctx) {
 	let watch = null;
 	let box = null;
 	let settingsHandle = null;
+	let mounts = null; // ends the Markdown mounts of the question on screen
+	let shown = null;
 
 	const onChat = chatId => ctx.app.pathname().endsWith(`/${chatId}`);
 
@@ -49,21 +51,44 @@ export function activate(ctx) {
 		return node;
 	}
 
+	// Question text is Markdown with inline LaTeX, drawn by the app's own renderer.
+	// An older app without it gets the text as written.
+	function rich(node, text, signal) {
+		if (typeof ctx.ui?.mountMarkdown !== "function") { node.textContent = text; return; }
+		try { ctx.ui.mountMarkdown(node, { text }, { signal }); } catch { node.textContent = text; }
+	}
+
 	function render(state) {
-		if (!state) { box?.remove(); box = null; return; }
+		if (!state) { mounts?.abort(); mounts = null; shown = null; box?.remove(); box = null; return; }
 		if (!box) { box = el(doc, "div", { class: "quick-fire-card", role: "group", "aria-label": "Quick Fire" }); doc.body.append(box); }
 		const { question, picked, streak, note } = state;
-		const choices = question.choices.map((choice, index) => {
-			const marks = picked === null ? "" : index === question.answer ? " is-right" : index === picked ? " is-wrong" : " is-dim";
-			return button({ class: `quick-fire-choice${marks}`, text: choice, ...(picked === null ? {} : { disabled: "" }) }, () => card.choose(index));
+		// The text is mounted once per question; a tap only changes the marks.
+		if (question !== shown) {
+			mounts?.abort();
+			mounts = new AbortController();
+			shown = question;
+			const prompt = el(doc, "div", { class: "quick-fire-prompt quick-fire-text" });
+			rich(prompt, question.prompt, mounts.signal);
+			const choices = question.choices.map((choice, index) => {
+				const node = button({ class: "quick-fire-choice" }, () => card.choose(index));
+				const text = el(doc, "span", { class: "quick-fire-text" });
+				rich(text, choice, mounts.signal);
+				node.append(text);
+				return node;
+			});
+			box.replaceChildren(prompt, el(doc, "div", { class: "quick-fire-choices" }, choices));
+		}
+		[...box.querySelectorAll(".quick-fire-choice")].forEach((node, index) => {
+			const mark = picked === null ? "" : index === question.answer ? " is-right" : index === picked ? " is-wrong" : " is-dim";
+			node.className = `quick-fire-choice${mark}`;
+			node.disabled = picked !== null;
 		});
 		const modes = MODES.map(mode => button(
 			{ class: "quick-fire-mode", text: mode.label, "aria-pressed": String(settings.mode === mode.value) },
 			() => { if (settings.mode !== mode.value) void switchMode(mode.value); },
 		));
-		box.replaceChildren(
-			el(doc, "p", { class: "quick-fire-prompt", text: question.prompt }),
-			el(doc, "div", { class: "quick-fire-choices" }, choices),
+		box.querySelectorAll(".quick-fire-note, .quick-fire-footer").forEach(node => node.remove());
+		box.append(
 			...(note ? [el(doc, "p", { class: "quick-fire-note", text: note })] : []),
 			el(doc, "div", { class: "quick-fire-footer" }, [
 				el(doc, "div", { class: "quick-fire-modes", role: "group", "aria-label": "Question type" }, modes),

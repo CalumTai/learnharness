@@ -22,6 +22,10 @@
 
 .quick-fire-card p { margin: 0; }
 .quick-fire-prompt { font-weight: 600; overflow-wrap: anywhere; }
+/* Rendered Markdown: no block spacing of its own, and wide maths scrolls inside the card. */
+.quick-fire-text { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.quick-fire-text * { margin-top: 0 !important; margin-bottom: 0 !important; }
+.quick-fire-text :is(a, img, button) { pointer-events: none; }
 .quick-fire-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
 .quick-fire-card button {
 	font: inherit;

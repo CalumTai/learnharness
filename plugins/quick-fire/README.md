@@ -17,7 +17,7 @@ Copy `plugins/quick-fire/dist` to `<data>/plugins/quick-fire/dist`, enable Quick
 
 - Mac only. There is no iPad page.
 - The card appears when a turn starts while its lesson is on screen. Opening a lesson mid-turn does not show it.
-- Related questions are plain text; maths notation is written in words.
+- Maths in questions and choices is inline LaTeX, drawn by the app's own renderer. Wide formulas scroll inside the card.
 
 ## Tests
 

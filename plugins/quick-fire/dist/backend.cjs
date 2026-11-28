@@ -84,7 +84,9 @@ function batchPrompt(lesson) {
 		"- Use only facts the excerpt has already taught. Never introduce new material and never ask about anything the excerpt has not explained.",
 		"- Each question is one line and answerable in under ten seconds.",
 		"- Exactly four short choices, one correct, three plausible.",
-		"- Plain text only: no LaTeX, no Markdown. Write maths in words or simple symbols such as x^2.",
+		"- Write any maths as inline LaTeX between single dollar signs, $...$, for example $x^2$ or $\\frac{1}{2}$. Never use display maths ($$...$$).",
+		"- No other Markdown: no links, images, code blocks, lists, headings or HTML. Write a money amount in words (20 dollars), never with a dollar sign.",
+		'- In the JSON, double every backslash: "$\\\\frac{1}{2}$" gives $\\frac{1}{2}$.',
 		"",
 		'Reply with JSON only: [{"prompt": "...", "choices": ["...", "...", "...", "..."], "answer": 0}] where answer is the index of the correct choice.',
 		"",
@@ -93,8 +95,16 @@ function batchPrompt(lesson) {
 	].join("\n");
 }
 
+const MAX_PROMPT = 240;
+const MAX_CHOICE = 120;
+// Text is rendered as Markdown for its maths only. Anything else Markdown could turn
+// into a link, image, tag or code block is refused, and so is an unclosed $.
+const showable = value => !/\]\(|!\[|```|<\/?[a-zA-Z][^>]*>/.test(value)
+	&& (value.replace(/\\./g, "").match(/\$/g) ?? []).length % 2 === 0;
+
 // Keeps only well-formed questions and shuffles each one's choices: models tend to
-// list the right answer first. Never throws.
+// list the right answer first. Over-long text is dropped, never cut: a cut could
+// land inside a formula. Never throws.
 function parseBatch(text, random = Math.random) {
 	if (typeof text !== "string") return [];
 	const start = text.indexOf("["), end = text.lastIndexOf("]");
@@ -105,10 +115,11 @@ function parseBatch(text, random = Math.random) {
 	const out = [];
 	for (const item of items) {
 		if (!item || typeof item !== "object") continue;
-		const prompt = typeof item.prompt === "string" ? item.prompt.trim().slice(0, 160) : "";
-		if (!prompt || !Array.isArray(item.choices) || item.choices.length !== 4) continue;
+		const prompt = typeof item.prompt === "string" ? item.prompt.trim() : "";
+		if (!prompt || prompt.length > MAX_PROMPT ||!Array.isArray(item.choices) || item.choices.length !== 4) continue;
 		if (!item.choices.every(choice => typeof choice === "string" && choice.trim())) continue;
-		const choices = item.choices.map(choice => choice.trim().slice(0, 60));
+		const choices = item.choices.map(choice => choice.trim());
+		if (choices.some(choice => choice.length > MAX_CHOICE) || ![prompt, ...choices].every(showable)) continue;
 		if (new Set(choices).size !== 4) continue;
 		if (!Number.isInteger(item.answer) || item.answer < 0 || item.answer > 3) continue;
 		const right = choices[item.answer];

@@ -148,7 +148,28 @@ function thumb(random) {
 
 const MAKERS = { times, addsub, percent, twodigit, returns, sequence, series, thumb };
 
-export function mathsQuestion(random = Math.random, kind) {
+// The question as plain text, e.g. "17 x 6 = ?" with choices like "102" and "7/8".
+export function plainQuestion(random = Math.random, kind) {
 	const chosen = KINDS.includes(kind) ? kind : pick(random, KINDS);
 	return MAKERS[chosen](random);
+}
+
+const NUMBER = /(\d+(?:\.\d+)?) to the power (\d+)|(\d+)\/(\d+)|[+-]?\d+(?:\.\d+)?%?/g;
+const inTex = (match, base, power, top, bottom) =>
+	base !== undefined ? `${base}^{${power}}` : top !== undefined ? `\\dfrac{${top}}{${bottom}}` : match.replace("%", "\\%");
+
+// Plain question text as Markdown with inline LaTeX. A line of symbols only becomes
+// one formula; in a line with words, each number becomes its own.
+export function typeset(text) {
+	if (!/[a-wyz]/i.test(text)) {
+		const body = text.replace(NUMBER, inTex).replaceAll(" x ", " \\times ").replaceAll("...", "\\cdots").replaceAll(", ", ",\\ ").replace(" = ?", " =\\ ?");
+		return `$${body}$`;
+	}
+	return text.replace(NUMBER, (...found) => `$${inTex(...found)}$`);
+}
+
+// The question ready for the card: same values and answer, typeset.
+export function mathsQuestion(random = Math.random, kind) {
+	const question = plainQuestion(random, kind);
+	return { ...question, prompt: typeset(question.prompt), choices: question.choices.map(typeset) };
 }

@@ -94,6 +94,14 @@ dropped on restart. If there is no Cheap model, consent is refused, the call fai
 or no batch is ready yet (the first wait of a session), the card shows Maths and a
 one-line note saying why.
 
+**LaTeX (added 2026-11-28).** The question and its choices are drawn by the app's
+own Markdown renderer (`ctx.ui.mountMarkdown`), so maths shows as real notation in
+both modes. Related questions may use inline `$...$` only; a question with a link,
+image, HTML, code fence or unclosed `$` is dropped. A prompt over 240 characters or
+a choice over 120 is dropped, not cut. Maths questions keep their plain values and
+are typeset at the end (`typeset` in `maths.js`). An app without the renderer shows
+the text as written.
+
 **Settings and toggles.** Plugin settings page: on/off, and the mode to start in.
 The Related/Maths toggle on the card changes the mode and remembers it. Both are
 saved in the plugin's own data folder.

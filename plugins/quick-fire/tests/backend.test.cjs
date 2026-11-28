@@ -202,3 +202,30 @@ test("parseBatch shuffles the choices so the right one is not always first", () 
 	}
 	assert.equal(spots.size, 4);
 });
+test("the prompt asks for inline LaTeX with doubled backslashes and no other Markdown", () => {
+	const prompt = batchPrompt("Teacher: x");
+	assert.match(prompt, /\$\.\.\.\$/);
+	assert.match(prompt, /double/i);
+	assert.doesNotMatch(prompt, /no LaTeX/i);
+});
+test("parseBatch keeps LaTeX intact", () => {
+	const item = { prompt: "What is $\\det \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$?", choices: ["$-2$", "$2$", "$10$", "$\\frac{1}{2}$"], answer: 0 };
+	const [out] = parseBatch(JSON.stringify([item]));
+	assert.equal(out.prompt, item.prompt);
+	assert.equal(out.choices[out.answer], "$-2$");
+	assert.deepEqual([...out.choices].sort(), [...item.choices].sort());
+});
+test("parseBatch drops over-long text instead of cutting it, and drops links, images, HTML and fences", () => {
+	const ok = { prompt: "p", choices: ["a", "b", "c", "d"], answer: 0 };
+	const bad = [
+		{ ...ok, prompt: "x".repeat(241) },
+		{ ...ok, choices: ["a", "b", "c", "y".repeat(121)] },
+		{ ...ok, prompt: "see [here](http://x.test)" },
+		{ ...ok, prompt: "![pic](http://x.test/a.png)" },
+		{ ...ok, choices: ["a", "b", "c", "<img src=x>"] },
+		{ ...ok, prompt: "```js\n1\n```" },
+		{ ...ok, prompt: "odd $x" },
+	];
+	assert.deepEqual(parseBatch(JSON.stringify(bad)), []);
+	assert.equal(parseBatch(JSON.stringify([{ ...ok, prompt: "x".repeat(240), choices: ["a", "b", "c", "y".repeat(120)] }])).length, 1);
+});
