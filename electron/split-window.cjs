@@ -39,6 +39,20 @@ function validMessage(message) {
 
 function createSplitController({ origin, createWindow, notify }) {
 	let split = null; // { conversation, dock } | null
+	const hooked = new WeakSet(); // windows that already carry the one persistent "closed" listener
+
+	// One listener per window for its lifetime: it consults the current split, so it never piles up.
+	function hookConversation(win) {
+		if (hooked.has(win)) return;
+		hooked.add(win);
+		win.once("closed", () => {
+			hooked.delete(win);
+			if (!split || split.conversation !== win) return;
+			const { dock } = split;
+			split = null;
+			if (!dock.isDestroyed()) dock.close();
+		});
+	}
 
 	function dockUrl(chatId) {
 		const path = validChatId(chatId) ? `/chat/${chatId}` : "/split";
@@ -70,11 +84,7 @@ function createSplitController({ origin, createWindow, notify }) {
 			dock.once("closed", () => {
 				if (split === state) end();
 			});
-			sender.once("closed", () => {
-				if (split !== state) return;
-				split = null;
-				if (!dock.isDestroyed()) dock.close();
-			});
+			hookConversation(sender);
 			notify(sender, "lh:split:changed", "conversation");
 			return;
 		}

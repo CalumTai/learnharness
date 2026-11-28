@@ -20,6 +20,7 @@ function fakeWindow() {
 			for (const fn of listeners) fn();
 		},
 		focus() {},
+		closedListenerCount: () => listeners.length,
 		isDestroyed: () => destroyed,
 		setSize(w: number, h: number) {
 			win.sizes.push([w, h]);
@@ -55,6 +56,7 @@ test("toggle opens the dock window on the lesson", () => {
 	assert.equal(controller.roleOf(main), "conversation");
 	assert.equal(controller.roleOf(created[0]!.win), "dock");
 	assert.deepEqual(changed(notes, main), ["conversation"]);
+	assert.equal(notes.filter((n) => n.win === created[0]!.win).length, 0);
 });
 
 test("toggle with no lesson opens the empty page", () => {
@@ -83,11 +85,14 @@ test("closing the dock window ends the split", () => {
 });
 
 test("closing the conversation window closes the dock", () => {
-	const { controller, created, main } = setup();
+	const { controller, created, notes, main } = setup();
 	controller.toggle(main, "chat_1");
+	const before = notes.length;
 	main.close();
 	assert(created[0]!.win.isDestroyed());
 	assert.equal(controller.roleOf(main), "none");
+	assert.equal(notes.length, before);
+	assert.equal(notes.filter((n) => n.win === main && n.channel === "lh:split:changed" && n.payload === "none").length, 0);
 });
 
 test("toggle from the dock window is ignored", () => {
@@ -157,4 +162,24 @@ test("an invalid chat id falls back to the empty page", () => {
 	const { controller, created, main } = setup();
 	controller.toggle(main, "../x");
 	assert.equal(created[0]!.url, "http://localhost:3000/split?lhWindow=1&lhSplit=dock");
+});
+
+test("repeated open/close cycles keep one closed listener on the conversation window", () => {
+	const { controller, created, main } = setup();
+	for (let i = 0; i < 12; i++) {
+		controller.toggle(main, "chat_1");
+		controller.toggle(main, "chat_1");
+	}
+	assert(main.closedListenerCount() <= 1);
+	controller.toggle(main, "chat_1");
+	const dock = created[created.length - 1]!.win;
+	main.close();
+	assert(dock.isDestroyed());
+	assert.equal(controller.roleOf(main), "none");
+});
+
+test("relay with no active split is dropped", () => {
+	const { controller, notes, main } = setup();
+	controller.relay(main, { type: "lesson", chatId: "chat_1" });
+	assert.equal(notes.length, 0);
 });
