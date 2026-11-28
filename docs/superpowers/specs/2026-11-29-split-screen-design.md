@@ -63,6 +63,8 @@ can sit on another monitor.
     conversation window has no effect on the card.
 13. **Closing the conversation window ends the split** and closes the second
     window. The next app window starts unsplit.
+14. **The margin plan diagram is hidden in both windows while split.** The
+    top-bar plan chip still opens the full plan.
 
 ## Goals
 
@@ -130,8 +132,9 @@ can sit on another monitor.
   column to its right. No transcript, top-bar title/chips, sidebar or plan
   marginalia. All enabled plugins load in this window (unlike a plugin-view
   window), because question renderers are needed.
-- **Conversation window while split.** `DockOverlay` is not rendered; the
-  transcript uses the freed height. The scroll-to-bottom button stays
+- **Conversation window while split.** `DockOverlay` stays mounted but is
+  hidden and inert (so unsent drafts survive the split, per the drafts call
+  below); the transcript uses the freed height. The scroll-to-bottom button stays
   available. Side-thread panel/popover are not rendered here; passage
   side-question buttons remain and forward the request to the second window.
 - **Split lifecycle** is owned by the Electron main process, which knows
@@ -185,7 +188,7 @@ The card is not shown while this window's `splitRole()` is `conversation`.
 - **Everything else `DockOverlay` holds moves with it:** the stats bar with
   the model control, the dictation strip, the setup prompt, queued-message
   lines and the Stop button. The conversation window has no Stop button
-  while split. Plan marginalia stays in the conversation window.
+  while split. Plan marginalia is hidden during a split (decision 14).
 - **Turn status in the second window.** Because it has no transcript, the
   second window shows, above the dock: the "Thinking…" indicator, the
   compaction notice, and a failed-send error with its Retry button. A send
