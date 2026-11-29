@@ -63,7 +63,7 @@ const STORAGE_KEY = "lh:sidebar-open";
 import type { ChatGPTControlBridge, NativeSubscriptionControlBridge } from "@/src/core";
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
-import { dockPath, splitLessonId, splitStore, useSplitRole, type SplitMessage, type SplitRole } from "@/components/split-window";
+import { dockPath, splitLessonId, splitStore, useSplitRole, validNavigatePath, type SplitMessage, type SplitRole } from "@/components/split-window";
 const SIDEBAR_AUTOCLOSE = 928;
 
 // Module scope, guarded for SSR (the server has no navigator).
@@ -1314,8 +1314,11 @@ export function SplitFollower() {
 		if (role !== "conversation") return;
 		return splitStore().onMessage((message) => {
 			if (message.type === "lesson-request") splitStore().send({ type: "lesson", chatId: splitLessonId(pathnameRef.current) });
+			// Navigation started in the dock window acts here (owner decision 20); the
+			// announcement above then moves the dock window along. The path is checked again.
+			else if (message.type === "navigate" && validNavigatePath(message.path)) router.push(message.path);
 		});
-	}, [role]);
+	}, [role, router]);
 	useEffect(() => {
 		if (role !== "dock") return;
 		return splitStore().onMessage((message) => {

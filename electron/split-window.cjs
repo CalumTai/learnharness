@@ -7,7 +7,21 @@ const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_MESSAGE_LENGTH = 65536;
 const DOCK_SIZE = [960, 720];
 
+const MAX_PATH_LENGTH = 2048;
+const PATH_BASE = "http://lh.invalid";
+
 const validChatId = (value) => typeof value === "string" && CHAT_ID.test(value);
+// An app route the conversation window may open ("/…"): never "//host" or a scheme, nor
+// anything a URL parser resolves off this origin ("/\host", a tab or newline in "//").
+// Mirrors validNavigatePath in components/split-window.ts.
+function validPath(value) {
+	if (typeof value !== "string" || value.length > MAX_PATH_LENGTH || !value.startsWith("/") || value.startsWith("//")) return false;
+	try {
+		return new URL(value, PATH_BASE).origin === PATH_BASE;
+	} catch {
+		return false;
+	}
+}
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const optionalString = (value) => value === undefined || typeof value === "string";
 
@@ -38,6 +52,8 @@ function validMessage(message) {
 			return validChatId(message.chatId) && typeof message.path === "string" && message.path.length > 0;
 		case "lesson-request":
 			return true;
+		case "navigate":
+			return validPath(message.path);
 		default:
 			return false;
 	}

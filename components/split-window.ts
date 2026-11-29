@@ -16,7 +16,13 @@ export type SplitMessage =
 	/** Dock window to conversation window, once on load: which lesson to
 	 *  show (answered with "lesson"; a lesson message sent while the dock
 	 *  window was still loading is otherwise lost). */
-	| { type: "lesson-request" };
+	| { type: "lesson-request" }
+	/** Dock window to conversation window (owner decision 20): app
+	 *  navigation started in the dock window (a shortcut, a plugin's
+	 *  openSession/openHome/openView), opened there with router.push; the
+	 *  dock window then follows through "lesson". `path` is an app route
+	 *  (validNavigatePath). */
+	| { type: "navigate"; path: string };
 
 export interface SplitStore {
 	role(): SplitRole;
@@ -102,6 +108,29 @@ export function useSplitRole(): SplitRole {
 		() => splitStore().role(),
 		SERVER_ROLE,
 	);
+}
+
+const NAVIGATE_PATH_MAX = 2048;
+const PATH_BASE = "http://lh.invalid";
+
+/** A "navigate" message's path: an app route ("/…", at most 2048
+ *  characters), never "//host" or a scheme, nor anything a URL parser
+ *  resolves off this origin ("/\host", a tab or newline inside "//").
+ *  Mirrors the relay's check in electron/split-window.cjs. */
+export function validNavigatePath(path: unknown): path is string {
+	if (typeof path !== "string" || path.length > NAVIGATE_PATH_MAX || !path.startsWith("/") || path.startsWith("//")) return false;
+	try { return new URL(path, PATH_BASE).origin === PATH_BASE; } catch { return false; }
+}
+
+/** App navigation that targets this window: keyboard shortcuts and a
+ *  plugin's openSession/openHome/openView go through here. The split's dock
+ *  window never leaves its lesson this way (owner decision 20): it asks the
+ *  conversation window to navigate, then follows it. Everywhere else
+ *  `navigate` runs as before. Browser only. */
+export function navigateApp(path: string, navigate: (path: string) => void): void {
+	const store = splitStore();
+	if (store.role() === "dock") store.send({ type: "navigate", path });
+	else navigate(path);
 }
 
 /** A side-question request for the dock window. The anchor (a DOM range or

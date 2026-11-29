@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-const { createSplitStore, dockPath, splitLessonId } = await import("../components/split-window.ts");
+const { createSplitStore, dockPath, splitLessonId, validNavigatePath } = await import("../components/split-window.ts");
 
 type Bridge = NonNullable<NonNullable<Window["lh"]>["split"]>;
 type Role = Awaited<ReturnType<Bridge["role"]>>;
@@ -133,5 +133,17 @@ describe("dockPath", () => {
 	it("keeps the window query on a lesson or the empty page", () => {
 		assert.equal(dockPath("chat_1"), "/chat/chat_1?lhWindow=1&lhSplit=dock");
 		assert.equal(dockPath(null), "/split?lhWindow=1&lhSplit=dock");
+	});
+});
+
+describe("validNavigatePath", () => {
+	// The conversation window's own check of a navigate request, mirroring the relay's.
+	it("accepts this app's own routes, up to 2048 characters", () => {
+		for (const path of ["/", "/chat/new", "/chat/chat_2?prompt=hi#m1", "/plugins/motion/main", `/${"a".repeat(2047)}`]) assert.equal(validNavigatePath(path), true, path);
+	});
+	it("rejects another origin, a scheme, a relative path and an oversized one", () => {
+		for (const path of ["", "chat/new", "//evil.example/x", "https://x", "javascript:alert(1)", "/\\evil.example", "/\t/evil.example", `/${"a".repeat(2048)}`, 42, undefined]) {
+			assert.equal(validNavigatePath(path), false, String(path));
+		}
 	});
 });

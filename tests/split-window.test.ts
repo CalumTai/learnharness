@@ -249,6 +249,37 @@ test("relay drops a malformed show-passage message", () => {
 	assert.equal(notes.length, before);
 });
 
+test("relay forwards a navigate request from the dock window to the conversation window", () => {
+	const { controller, created, notes, main } = setup();
+	controller.toggle(main, "chat_1");
+	const dockWin = created[0]!.win;
+	const paths = ["/", "/chat/new", "/chat/chat_2?prompt=hi#m1", "/plugins/motion/main", `/${"a".repeat(2047)}`];
+	for (const path of paths) controller.relay(dockWin, { type: "navigate", path });
+	const toMain = notes.filter((n) => n.channel === "lh:split:message" && n.win === main);
+	assert.deepEqual(toMain.map((n) => n.payload), paths.map((path) => ({ type: "navigate", path })));
+});
+
+test("relay drops a navigate request whose path is not this app's own", () => {
+	const { controller, created, notes, main } = setup();
+	controller.toggle(main, "chat_1");
+	const dockWin = created[0]!.win;
+	const before = notes.length;
+	for (const message of [
+		{ type: "navigate" },
+		{ type: "navigate", path: 42 },
+		{ type: "navigate", path: "" },
+		{ type: "navigate", path: "chat/new" },
+		{ type: "navigate", path: "//evil.example/x" },
+		{ type: "navigate", path: "https://x" },
+		{ type: "navigate", path: "javascript:alert(1)" },
+		// A URL parser reads these as //evil.example.
+		{ type: "navigate", path: "/\\evil.example" },
+		{ type: "navigate", path: "/\t/evil.example" },
+		{ type: "navigate", path: `/${"a".repeat(2048)}` },
+	]) controller.relay(dockWin, message);
+	assert.equal(notes.length, before);
+});
+
 test("an invalid chat id falls back to the empty page", () => {
 	const { controller, created, main } = setup();
 	controller.toggle(main, "../x");

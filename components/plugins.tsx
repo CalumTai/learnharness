@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { SERVER_EVENT_TYPES, type PluginFrontendModule, type ServerEvent } from "@/src/core";
 import { useNotifyHub } from "@/components/server-events";
 import { PluginFrontendManager, type PluginHost, type PluginMount, type PluginSnapshot } from "@/components/plugin-manager";
-import { splitLessonId, splitStore } from "@/components/split-window";
+import { navigateApp, splitLessonId, splitStore } from "@/components/split-window";
 import { createPluginUiStore, PluginUiHost } from "@/components/plugin-ui-host";
 import { BUILTIN_MERMAID_LANGUAGE, reservedToolRendererNames } from "@/components/plugin-renderers";
 
@@ -90,7 +90,9 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 			window.__lhPluginWindow = createPluginWindowOwner({
 				reservedCodeBlockLanguages: [BUILTIN_MERMAID_LANGUAGE], reservedToolNames: reservedToolRendererNames(),
 				fetch: (...args) => fetch(...args), importModule: importPluginModule,
-				pathname: () => window.location.pathname, navigate: path => routerRef.current.push(path),
+				// openSession/openHome/openView (and openViewInWindow's in-window fallback):
+				// the split's dock window asks the conversation window instead (navigateApp).
+				pathname: () => window.location.pathname, navigate: path => navigateApp(path, target => routerRef.current.push(target)),
 				onlyPlugin: () => windowOnlyPlugin(window.location),
 				openViewWindow: (pluginId, viewId) => {
 					// Already the detached window: stay here (navigate) instead of opening another.

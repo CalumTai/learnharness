@@ -39,6 +39,7 @@ import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-ques
 import { isDictationActive } from "@/components/dictation";
 import { dispatchFocusedPluginShortcut, hasLegacyInteractionForeground, isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
+import { navigateApp } from "@/components/split-window";
 import { usePlugins } from "./plugins";
 import { dispatchPluginActionShortcut, pluginShortcutScopeLabel, usePluginShortcutRows } from "./plugin-shortcuts";
 
@@ -122,8 +123,9 @@ export function KeyboardShortcuts() {
 			// Dispatch: global commands we own run here; surface commands
 			// ride the window event for the mounted surface to catch.
 			switch (action) {
+				// The split's dock window asks the conversation window instead (navigateApp).
 				case "new-session":
-					handlersRef.current.router.push("/chat/new");
+					navigateApp("/chat/new", (path) => handlersRef.current.router.push(path));
 					break;
 				case "open-settings":
 					// Settings-app wave: the dialog is the surface, the URL is
@@ -131,7 +133,7 @@ export function KeyboardShortcuts() {
 					handlersRef.current.openSettings();
 					break;
 				case "jump-graph":
-					handlersRef.current.router.push("/");
+					navigateApp("/", (path) => handlersRef.current.router.push(path));
 					break;
 				case "cheat-sheet":
 					handlersRef.current.setCheatOpen(true);
