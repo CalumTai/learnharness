@@ -9,7 +9,8 @@ import { splitStore, type SplitMessage } from "../components/split-window.ts";
 import { serializeCitation } from "../src/core/citations.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
-import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
+import { linkedomHydrationArtifacts, mountPluginChrome } from "./helpers/plugin-chrome.tsx";
+import { plannedQuestion } from "./helpers/split-fixtures.ts";
 
 type Bridge = NonNullable<NonNullable<Window["lh"]>["split"]>;
 
@@ -187,6 +188,15 @@ describe("dock window layout", () => {
 		} finally { await chat.close(); }
 	});
 
+	it("no plan diagram beside a pending question (decision 14)", async () => {
+		// The lesson layout shows it for this same record (chat-split-conversation).
+		const chat = await mountDock(plannedQuestion);
+		try {
+			assert.equal(chat.has("question-dock"), true, "the question is pending");
+			assert.equal(chat.has("plan-marginalia"), false);
+		} finally { await chat.close(); }
+	});
+
 	it("a failed send shows its error with Retry above the dock", async () => {
 		const chat = await mountDock(failed, { initialError: "Provider failed" });
 		try {
@@ -311,6 +321,7 @@ describe("dock window: first load", () => {
 		const chat = await mountDock(lesson, { hydrate: true });
 		try {
 			assert.deepEqual(chat.recoverableErrors, [], "hydration matched the server HTML");
+			assert.deepEqual(chat.attributeMismatches, [], "and its attributes");
 			assert.ok(chat.serverHtml.includes('data-dock-layout="fill"'), "the server rendered the dock layout");
 			for (const left of ["data-plugin-chrome-title", 'data-testid="plan-chip"', 'data-testid="user-message"', "lh-transcript-column"]) {
 				assert.equal(chat.serverHtml.includes(left), false, `nothing of the lesson layout in the server HTML (${left})`);
@@ -326,9 +337,20 @@ describe("dock window: first load", () => {
 		// Without the page's role the server render is the lesson layout.
 		const chat = await mountDock(lesson, { hydrate: true, pageRole: false });
 		try {
+			assert.deepEqual(chat.recoverableErrors, []);
+			assert.deepEqual(chat.attributeMismatches, []);
 			for (const shown of ["data-plugin-chrome-title", 'data-testid="plan-chip"', 'data-testid="user-message"']) {
 				assert.ok(chat.serverHtml.includes(shown), `the lesson layout shows ${shown}`);
 			}
 		} finally { await chat.close(); }
+	});
+
+	it("the hydration check drops only linkedom's known false positives", () => {
+		const row = (sign: "+" | "-", text: string) => `${sign}     ${text}`;
+		const artifacts = [row("+", "contentEditable={true}"), row("-", 'contentEditable="true"'), "+", row("+", "multiple={true}"), row("-", "multiple={undefined}")];
+		assert.equal(linkedomHydrationArtifacts(["  <div", ...artifacts, "  ..."].join("\n")), true);
+		assert.equal(linkedomHydrationArtifacts([...artifacts, row("+", 'className="a"'), row("-", 'className="b"')].join("\n")), false, "another attribute is a real mismatch");
+		assert.equal(linkedomHydrationArtifacts([row("+", "multiple={false}"), row("-", "multiple={undefined}")].join("\n")), false, "only the reflected value linkedom drops");
+		assert.equal(linkedomHydrationArtifacts("  <div>\n  ..."), false, "a diff with no changed row");
 	});
 });

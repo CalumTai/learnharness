@@ -10,6 +10,7 @@ import { serializeCitation } from "../src/core/citations.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
+import { plannedQuestion } from "./helpers/split-fixtures.ts";
 
 type Bridge = NonNullable<NonNullable<Window["lh"]>["split"]>;
 type BridgeRole = Parameters<Parameters<Bridge["onRole"]>[0]>[0];
@@ -324,6 +325,15 @@ describe("conversation window: show-passage from the dock window", () => {
 });
 
 describe("unsplit window", () => {
+	it("shows the plan diagram beside a pending question", async () => {
+		// The dock window leaves it out for this same record (chat-split-dock).
+		const chat = await mountChat("none", plannedQuestion);
+		try {
+			assert.equal(chat.has("question-dock"), true, "the question is pending");
+			assert.equal(chat.has("plan-marginalia"), true);
+		} finally { await chat.close(); }
+	});
+
 	it("keeps today's height cap on the question area", async () => {
 		const chat = await mountChat("none", questioned);
 		try {

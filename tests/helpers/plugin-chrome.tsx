@@ -15,6 +15,20 @@ export const pluginInfo = (id = "fixture"): PluginInfo => ({
 	manifest: { apiVersion: 1, id, name: `Plugin ${id}`, version: "1.0.0", minAppVersion: "0.4.1", main: "main.js" },
 });
 
+const ATTRIBUTE_MISMATCH = "A tree hydrated but some attributes of the server rendered HTML didn't match";
+/** One changed row of React's hydration diff that only linkedom produces:
+ *  it does not reflect `input.multiple` (always undefined) and returns
+ *  `contentEditable` as the attribute string. A bare row is the empty text
+ *  child the diff prints inside such an element. */
+const LINKEDOM_ARTIFACT_ROW = /^[+-]\s*(?:contentEditable=(?:\{true\}|"true")|multiple=(?:\{true\}|\{undefined\}))?$/;
+/** True when every changed row of an attribute-mismatch diff is a known
+ *  linkedom false positive (so a browser would report nothing). */
+export function linkedomHydrationArtifacts(diff: unknown): boolean {
+	if (typeof diff !== "string") return false;
+	const changed = diff.split("\n").map((row) => row.trimEnd()).filter((row) => /^[+-]/.test(row));
+	return changed.length > 0 && changed.every((row) => LINKEDOM_ARTIFACT_ROW.test(row));
+}
+
 /** In-memory plugins/fetch only: never opens a real data directory or provider. */
 export async function mountPluginChrome(frontend: PluginFrontendModule, children: ReactNode, { strictMode = false, pathname = "/plugins/fixture/overview", fetch: fixtureFetch = async () => { throw new Error("No real requests in chrome fixtures"); }, prepareDom, hydrate = false }: {
 	strictMode?: boolean; pathname?: string; fetch?: typeof globalThis.fetch; prepareDom?: (dom: ReturnType<typeof parseHTML>) => void | (() => void);
@@ -67,18 +81,22 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 	let root: Root | undefined = hydrate ? undefined : createRoot(container);
 	let serverHtml = "";
 	const recoverableErrors: unknown[] = [];
+	const attributeMismatches: unknown[] = [];
 	const render = async (content: ReactNode) => {
 		const tree = <InteractionLayersProvider><AppRouterContext.Provider value={router}><PathnameContext.Provider value={pathname}><ServerEventsProvider connect={connect}><PluginsProvider>{content}</PluginsProvider></ServerEventsProvider></PathnameContext.Provider></AppRouterContext.Provider></InteractionLayersProvider>;
 		const element = strictMode ? <React.StrictMode>{tree}</React.StrictMode> : tree;
 		if (!root) {
 			container.innerHTML = serverHtml = renderToString(element);
-			// linkedom does not reflect some properties React's development
-			// hydration check reads (input.multiple, contentEditable), so it
-			// reports attribute differences a browser would not. Those never
-			// change the tree; a real mismatch is a recoverable error.
+			// React's development attribute check: its known linkedom false
+			// positives are dropped (linkedomHydrationArtifacts); any other
+			// attribute difference is kept in attributeMismatches (and still
+			// printed). A structural mismatch is a recoverable error.
 			const consoleError = console.error;
 			console.error = (...args: unknown[]) => {
-				if (typeof args[0] === "string" && args[0].startsWith("A tree hydrated but some attributes of the server rendered HTML didn't match")) return;
+				if (typeof args[0] === "string" && args[0].startsWith(ATTRIBUTE_MISMATCH)) {
+					if (linkedomHydrationArtifacts(args[2])) return;
+					attributeMismatches.push(args[2]);
+				}
 				consoleError(...args);
 			};
 			try {
@@ -103,8 +121,10 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 	}
 	return {
 		document: dom.document, owner, render,
-		/** With `hydrate`: the server HTML, and hydration's recoverable errors (a mismatch). */
-		serverHtml, recoverableErrors,
+		/** With `hydrate`: the server HTML, hydration's recoverable errors (a
+		 *  structural mismatch) and attribute differences a browser would also
+		 *  report (each React's diff text). */
+		serverHtml, recoverableErrors, attributeMismatches,
 		/** Every router push/replace, in order. */
 		navigations,
 		async resize(value: number) { width = value; Object.defineProperty(dom.window, "innerWidth", { configurable: true, value }); await act(async () => { window.dispatchEvent(new dom.window.Event("resize")); }); },
