@@ -80,6 +80,10 @@ can sit on another monitor.
     answer are hidden while split.
 20. **Navigation shortcuts pressed in the second window act on the
     conversation window**; the second window follows as usual.
+21. **Shortcuts of answer-feeding plugins (Drawing Pad) do nothing in the
+    conversation window while split**; they work in the second window.
+22. **A plugin opening its own window from the second window gets a real
+    separate window**, as it does unsplit.
 14. **The margin plan diagram is hidden in both windows while split.** The
     top-bar plan chip still opens the full plan.
 
