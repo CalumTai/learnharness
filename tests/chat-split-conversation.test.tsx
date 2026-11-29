@@ -13,6 +13,7 @@ import { serializeCitation, serializePlanNodeComment } from "../src/core/citatio
 import { quoteFilePath } from "../src/core/file-paths.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
+import type { PluginFrontendModule } from "../src/core/plugins.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 import { plannedQuestion } from "./helpers/split-fixtures.ts";
 
@@ -83,13 +84,16 @@ const fakeMicrophone = {
 // The turn's first applied event: an assistant message starts streaming.
 const messageStart = { type: "message_start", message: { role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture", timestamp: 2, stopReason: "stop", usage, content: [] } };
 
-async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initiallyInFlight, stream, dropZone }: {
+async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initiallyInFlight, stream, dropZone, plugin = { activate() {} }, plugins }: {
 	kind?: "teach" | "practice";
 	initiallyInFlight?: boolean;
 	/** The running turn's stream body (initiallyInFlight). */
 	stream?: ReadableStream<Uint8Array>;
 	/** Inside the app's file drop zone, as AppShell renders a lesson. */
 	dropZone?: boolean;
+	/** The installed plugin (id "fixture"), and more by id. */
+	plugin?: PluginFrontendModule;
+	plugins?: Record<string, PluginFrontendModule>;
 } = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -110,8 +114,9 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initia
 	const requests: { url: string; method: string }[] = [];
 	const filePaths = new Map<File, string>();
 	const chat = <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initiallyInFlight={initiallyInFlight} />;
-	const fixture = await mountPluginChrome({ activate() {} }, dropZone ? <FilePathDropZone>{chat}</FilePathDropZone> : chat, {
+	const fixture = await mountPluginChrome(plugin, dropZone ? <FilePathDropZone>{chat}</FilePathDropZone> : chat, {
 		pathname: "/chat/one",
+		plugins,
 		prepareDom(dom) {
 			const prototype = dom.window.HTMLElement.prototype;
 			const saved = [
@@ -289,6 +294,41 @@ describe("conversation window while split", () => {
 			assert.equal(chat.has("side-thread-popover"), false);
 			await act(async () => { pushRole!("none"); });
 			assert.equal(chat.has("side-thread-popover"), true);
+		} finally { await chat.close(); }
+	});
+});
+
+// Decision 19: a plugin that feeds an answer (a registered submission
+// interceptor, as Drawing Pad's Draw) sends it from the dock window, so its
+// button leaves the conversation window while split. Others stay (as Split
+// Screen's "End split").
+describe("conversation window: plugin top-bar buttons", () => {
+	const placed = (id: string, name: string, feedsAnswers: boolean): PluginFrontendModule => ({ activate(ctx) {
+		ctx.registerAction({ id, name, run() {} });
+		ctx.placeAction({ id, actionId: id, location: "top-bar", sessions: ["teaching"] });
+		if (feedsAnswers) ctx.registerSubmissionInterceptor({ id: "drawing", intercept() {} });
+	} });
+	const plugins = { plugin: placed("draw", "Draw", true), plugins: { plain: placed("end", "End split", false) } };
+	const shown = (chat: Awaited<ReturnType<typeof mountChat>>, key: string) => chat.document.querySelector(`[data-plugin-action="${key}"]`) !== null;
+
+	it("hides the button of a plugin with a submission interceptor and keeps the others (conversation)", async () => {
+		const chat = await mountChat("conversation", lesson, plugins);
+		try {
+			await chat.resize(2400);
+			assert.equal(shown(chat, "plain/end"), true, "a plugin with no interceptor keeps its button");
+			assert.equal(shown(chat, "fixture/draw"), false, "the answer-feeding plugin's button is hidden");
+			assert.equal(chat.document.body.textContent?.includes("Draw"), false, "nor folded into the overflow menu");
+			await act(async () => { pushRole!("none"); });
+			assert.equal(shown(chat, "fixture/draw"), true, "back when the split ends");
+		} finally { await chat.close(); }
+	});
+
+	it("shows both buttons unsplit (none)", async () => {
+		const chat = await mountChat("none", lesson, plugins);
+		try {
+			await chat.resize(2400);
+			assert.equal(shown(chat, "fixture/draw"), true);
+			assert.equal(shown(chat, "plain/end"), true);
 		} finally { await chat.close(); }
 	});
 });

@@ -54,3 +54,16 @@ test("an attempt captures registrations once; new hooks join only the next attem
 	await next.prepare({ type: "text", content: { text: "two", images: [] } }, []); assert.equal(called, 101);
 	manager.reconcile([info("zulu")]); assert.equal(next.signal.aborted, true); assert.equal(runner.occupied, false); manager.dispose();
 });
+
+test("hasSubmissionInterceptor names a plugin whose current generation registered one", async () => {
+	const { manager, contexts } = fixture(); await tick();
+	assert.equal(manager.hasSubmissionInterceptor("alpha"), false);
+	const off = contexts.get("alpha")!.registerSubmissionInterceptor({ id: "drawing", intercept() {} });
+	assert.equal(manager.hasSubmissionInterceptor("alpha"), true);
+	assert.equal(manager.hasSubmissionInterceptor("zulu"), false, "another plugin's interceptor is not this one's");
+	assert.equal(manager.hasSubmissionInterceptor("missing"), false);
+	off(); assert.equal(manager.hasSubmissionInterceptor("alpha"), false, "unregistered");
+	contexts.get("alpha")!.registerSubmissionInterceptor({ id: "again", intercept() {} });
+	manager.reconcile([info("zulu")]); assert.equal(manager.hasSubmissionInterceptor("alpha"), false, "a stopped plugin has none");
+	manager.dispose();
+});

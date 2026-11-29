@@ -610,6 +610,12 @@ export class PluginFrontendManager {
 			})();
 		} catch (error) { this.report(life, error); }
 	}
+	/** Whether this plugin's current generation has a submission interceptor
+	 * registered, i.e. it feeds what this window's submissions send. */
+	hasSubmissionInterceptor(pluginId: string): boolean {
+		const life = this.lives.get(pluginId);
+		return !!life && this.current(life) && life.submissionInterceptors.size > 0;
+	}
 	captureSubmissionInterceptors(): readonly SubmissionInterceptorRegistration[] {
 		return Object.freeze([...this.lives.values()].filter(life => this.current(life)).flatMap(life => [...life.submissionInterceptors.values()]).sort(orderSubmissionInterceptors));
 	}

@@ -30,10 +30,12 @@ export function linkedomHydrationArtifacts(diff: unknown): boolean {
 }
 
 /** In-memory plugins/fetch only: never opens a real data directory or provider. */
-export async function mountPluginChrome(frontend: PluginFrontendModule, children: ReactNode, { strictMode = false, pathname = "/plugins/fixture/overview", fetch: fixtureFetch = async () => { throw new Error("No real requests in chrome fixtures"); }, prepareDom, hydrate = false }: {
+export async function mountPluginChrome(frontend: PluginFrontendModule, children: ReactNode, { strictMode = false, pathname = "/plugins/fixture/overview", fetch: fixtureFetch = async () => { throw new Error("No real requests in chrome fixtures"); }, prepareDom, hydrate = false, plugins = {} }: {
 	strictMode?: boolean; pathname?: string; fetch?: typeof globalThis.fetch; prepareDom?: (dom: ReturnType<typeof parseHTML>) => void | (() => void);
 	/** First render as a page load does it: server HTML, then hydration. */
 	hydrate?: boolean;
+	/** More installed plugins beside `frontend` (id "fixture"), by plugin id. */
+	plugins?: Record<string, PluginFrontendModule>;
 } = {}) {
 	const dom = parseHTML("<html><head></head><body><div id='root'></div></body></html>");
 	const globals = {
@@ -68,9 +70,11 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 		return { top: 0, bottom: 36, left: 0, right: w, width: w, height: 36, x: 0, y: 0, toJSON() {} };
 	};
 	const restorePreparedDom = prepareDom?.(dom);
+	const modules: Record<string, PluginFrontendModule> = { ...plugins, fixture: frontend };
 	const owner = createPluginWindowOwner({
-		fetch: async () => Response.json({ plugins: [pluginInfo()], directory: "/in-memory-plugins" }),
-		importModule: async () => frontend, pathname: () => pathname, navigate() {},
+		fetch: async () => Response.json({ plugins: [pluginInfo(), ...Object.keys(plugins).filter(id => id !== "fixture").map(id => pluginInfo(id))], directory: "/in-memory-plugins" }),
+		// The asset URL names its plugin (/api/plugins/<id>/assets/...).
+		importModule: async url => modules[/^\/api\/plugins\/([^/]+)\//.exec(url)?.[1] ?? ""] ?? frontend, pathname: () => pathname, navigate() {},
 	});
 	window.__lhPluginWindow = owner;
 	const connect = (): NotifySource => ({ close() {}, onOpen() {}, onEvent() {} });

@@ -110,10 +110,14 @@ export function fitPluginTopBarActions(widths: readonly number[], available: num
 }
 
 /** Draft notifications refresh action predicates, not the owning session transcript. */
-export function PluginSessionTopBarActions({ readContext, captureContext, refreshRef }: {
+export function PluginSessionTopBarActions({ readContext, captureContext, refreshRef, hideSubmissionPlugins = false }: {
 	readContext: () => Extract<PluginActionContext, { placement: "top-bar"; surface: "session" }> | undefined;
 	captureContext: () => PluginActionContext | undefined;
 	refreshRef: RefObject<(() => void) | null>;
+	/** Leave out the actions of plugins with a registered submission interceptor:
+	 *  the split's conversation window, where the answer they feed is not sent
+	 *  (owner decision 19). */
+	hideSubmissionPlugins?: boolean;
 }) {
 	const [, refresh] = useState(0);
 	useLayoutEffect(() => {
@@ -123,12 +127,13 @@ export function PluginSessionTopBarActions({ readContext, captureContext, refres
 	}, [refreshRef]);
 	// Each render needs a new context: its lazy view getter caches a snapshot.
 	const context = readContext();
-	return context ? <PluginTopBarActions context={context} captureContext={captureContext} /> : null;
+	return context ? <PluginTopBarActions context={context} captureContext={captureContext} hideSubmissionPlugins={hideSubmissionPlugins} /> : null;
 }
 
-export function PluginTopBarActions({ context, captureContext }: { context: Extract<PluginActionContext, { placement: "top-bar" }>; captureContext?: () => PluginActionContext | undefined }) {
-	const { snapshot } = usePlugins();
-	const actions = placedPluginActions(snapshot.plugins, context);
+export function PluginTopBarActions({ context, captureContext, hideSubmissionPlugins = false }: { context: Extract<PluginActionContext, { placement: "top-bar" }>; captureContext?: () => PluginActionContext | undefined; hideSubmissionPlugins?: boolean }) {
+	const { snapshot, manager } = usePlugins();
+	const placed = placedPluginActions(snapshot.plugins, context);
+	const actions = hideSubmissionPlugins ? placed.filter(item => !manager?.hasSubmissionInterceptor(item.pluginId)) : placed;
 	const root = useRef<HTMLDivElement>(null);
 	const probes = useRef<HTMLDivElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);

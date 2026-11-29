@@ -11,6 +11,7 @@ import { serializeCitation, serializePlanNodeComment } from "../src/core/citatio
 import { quoteFilePath } from "../src/core/file-paths.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
+import type { PluginActionContext, PluginFrontendModule } from "../src/core/plugins.ts";
 import { linkedomHydrationArtifacts, mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 import { plannedQuestion } from "./helpers/split-fixtures.ts";
 
@@ -90,12 +91,14 @@ const teachCheck: LhMessage[] = [
 	], "toolUse"),
 ];
 
-async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate, kind, pageRole = true, stream }: {
+async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate, kind, pageRole = true, stream, plugin = { activate() {} } }: {
 	initialError?: string; initiallyInFlight?: boolean; hydrate?: boolean; kind?: "teach" | "practice";
 	/** The running turn's stream (initiallyInFlight); otherwise it never answers. */
 	stream?: ReturnType<typeof turnStream>;
 	/** As app/chat/[id]/page.tsx passes it for ?lhSplit=dock. */
 	pageRole?: boolean;
+	/** The installed plugin (id "fixture"). */
+	plugin?: PluginFrontendModule;
 } = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	const savedRect = Object.getOwnPropertyDescriptor(globalThis, "DOMRect");
@@ -105,7 +108,7 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 	};
 	Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
 	Object.defineProperty(globalThis, "DOMRect", { configurable: true, value: class { constructor(public x = 0, public y = 0, public width = 0, public height = 0) {} get left() { return this.x; } get top() { return this.y; } get right() { return this.x + this.width; } get bottom() { return this.y + this.height; } } });
-	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initialError={initialError} initiallyInFlight={initiallyInFlight} initialSplitRole={pageRole ? "dock" : undefined} />, {
+	const fixture = await mountPluginChrome(plugin, <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initialError={initialError} initiallyInFlight={initiallyInFlight} initialSplitRole={pageRole ? "dock" : undefined} />, {
 		pathname: "/chat/one",
 		hydrate,
 		prepareDom(dom) {
@@ -245,6 +248,42 @@ describe("dock window layout", () => {
 			await stream.done();
 			assert.equal(chat.text().includes("Tutor is replying…"), false, "settled");
 			assert.equal(chat.text().includes("THINKING…"), false);
+		} finally { await chat.close(); }
+	});
+});
+
+describe("dock window: plugin top-bar buttons (decision 19)", () => {
+	it("the lesson's top-bar actions sit at the band's right end and run with this window's session view", async () => {
+		const runs: PluginActionContext[] = [];
+		const chat = await mountDock(lesson, { plugin: { activate(ctx) {
+			ctx.registerAction({ id: "draw", name: "Draw", run(context) { runs.push(context); } });
+			ctx.placeAction({ id: "draw", actionId: "draw", location: "top-bar", sessions: ["teaching"] });
+		} } });
+		try {
+			await chat.resize(900);
+			const button = chat.document.querySelector<HTMLButtonElement>('[data-plugin-action="fixture/draw"]');
+			assert.ok(button, "the placed action is a button");
+			const band = chat.document.querySelector<HTMLElement>("[data-session-surface] > header");
+			assert.ok(band, "the window's top band is a header");
+			assert.equal(band.contains(button), true, "in the top band");
+			assert.ok(band.classList.contains("lh-drag"), "the band stays a window-drag band");
+			assert.ok(band.classList.contains("lh-native-window-clearance"), "its left end clears the macOS traffic lights");
+			assert.equal(band.classList.contains("border-b"), false, "no bottom line, as before");
+			assert.equal(band.lastElementChild?.contains(button), true, "at the right-hand end");
+			assert.equal(button.closest('[role="menu"]'), null, "shown, not folded into the overflow menu");
+			await chat.click(button);
+			assert.equal(runs.length, 1);
+			const context = runs[0]!;
+			assert.equal(context.placement, "top-bar");
+			assert.equal(context.surface, "session");
+			if (context.surface !== "session") return;
+			assert.equal(context.sessionId, "one");
+			assert.equal(context.kind, "teaching");
+			const boundary = findCurrentSurfaceBoundary(chat.document as unknown as Document);
+			assert.ok(boundary, "this window's session view");
+			assert.equal(context.surfaceTarget, boundary.target, "the surface target is this window's own");
+			assert.equal(context.view.sessionId, "one");
+			assert.equal(context.view.input.type, "text", "the view reads this window's dock (the message box)");
 		} finally { await chat.close(); }
 	});
 });

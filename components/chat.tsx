@@ -1960,10 +1960,16 @@ export function Chat({
 	const dockWindow = splitDock ? (
 		<div data-session-surface="" className="flex h-dvh flex-col">
 			{/* The window-drag band: the main window's 60px top-bar height,
-			    first in the DOM (the mask law, home.tsx) and empty, across
-			    both columns — the macOS traffic lights and the Windows/Linux
-			    window controls sit over it. */}
-			<div aria-hidden="true" className="lh-drag h-15 shrink-0" />
+			    first in the DOM (the mask law, home.tsx), across both columns,
+			    with no bottom line. Its left end stays clear for the macOS
+			    traffic lights (no sidebar toggle, native clearance), its
+			    right end for the Windows/Linux window controls. The lesson's
+			    plugin top-bar actions sit at its right-hand end (decision
+			    19), with this window's session context; the rest drags. */}
+			<TopBar sidebarToggle={false} border={false}>
+				<div className="min-w-4 flex-1" aria-hidden="true" />
+				<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
+			</TopBar>
 			<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
 				{/* The dock column, top to bottom: turn status, then the dock;
 				    it scrolls when taller than the window. DockOverlay reads
@@ -2163,7 +2169,10 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
-					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
+					{/* While split, a plugin that feeds an answer (a submission
+					    interceptor, as Drawing Pad's Draw) keeps its button in
+					    the dock window, where the answer is sent (decision 19). */}
+					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} hideSubmissionPlugins={splitConversation} />
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
