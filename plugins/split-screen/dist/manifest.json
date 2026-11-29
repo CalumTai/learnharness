@@ -1,0 +1,9 @@
+{
+	"apiVersion": 1,
+	"id": "split-screen",
+	"name": "Split Screen",
+	"version": "0.1.0",
+	"minAppVersion": "0.7.0",
+	"description": "Move the question, your thinking and the message box to a second window.",
+	"main": "main.js"
+}
