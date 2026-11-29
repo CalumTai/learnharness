@@ -115,11 +115,15 @@ const PATH_BASE = "http://lh.invalid";
 
 /** A "navigate" message's path: an app route ("/…", at most 2048
  *  characters), never "//host" or a scheme, nor anything a URL parser
- *  resolves off this origin ("/\host", a tab or newline inside "//").
+ *  resolves off this origin ("/\host", a tab or newline inside "//") or to
+ *  a pathname starting with "//" (dot segments: "/..//host").
  *  Mirrors the relay's check in electron/split-window.cjs. */
 export function validNavigatePath(path: unknown): path is string {
 	if (typeof path !== "string" || path.length > NAVIGATE_PATH_MAX || !path.startsWith("/") || path.startsWith("//")) return false;
-	try { return new URL(path, PATH_BASE).origin === PATH_BASE; } catch { return false; }
+	try {
+		const resolved = new URL(path, PATH_BASE);
+		return resolved.origin === PATH_BASE && !resolved.pathname.startsWith("//");
+	} catch { return false; }
 }
 
 /** App navigation that targets this window: keyboard shortcuts and a

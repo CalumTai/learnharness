@@ -12,12 +12,14 @@ const PATH_BASE = "http://lh.invalid";
 
 const validChatId = (value) => typeof value === "string" && CHAT_ID.test(value);
 // An app route the conversation window may open ("/…"): never "//host" or a scheme, nor
-// anything a URL parser resolves off this origin ("/\host", a tab or newline in "//").
+// anything a URL parser resolves off this origin ("/\host", a tab or newline in "//") or
+// to a pathname starting with "//" (dot segments: "/..//host").
 // Mirrors validNavigatePath in components/split-window.ts.
 function validPath(value) {
 	if (typeof value !== "string" || value.length > MAX_PATH_LENGTH || !value.startsWith("/") || value.startsWith("//")) return false;
 	try {
-		return new URL(value, PATH_BASE).origin === PATH_BASE;
+		const resolved = new URL(value, PATH_BASE);
+		return resolved.origin === PATH_BASE && !resolved.pathname.startsWith("//");
 	} catch {
 		return false;
 	}

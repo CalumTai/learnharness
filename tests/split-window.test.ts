@@ -253,7 +253,7 @@ test("relay forwards a navigate request from the dock window to the conversation
 	const { controller, created, notes, main } = setup();
 	controller.toggle(main, "chat_1");
 	const dockWin = created[0]!.win;
-	const paths = ["/", "/chat/new", "/chat/chat_2?prompt=hi#m1", "/plugins/motion/main", `/${"a".repeat(2047)}`];
+	const paths = ["/", "/chat/new", "/chat/chat_2?prompt=hi#m1", "/chat/chat_1?x=1#y", "/plugins/motion/main", `/${"a".repeat(2047)}`];
 	for (const path of paths) controller.relay(dockWin, { type: "navigate", path });
 	const toMain = notes.filter((n) => n.channel === "lh:split:message" && n.win === main);
 	assert.deepEqual(toMain.map((n) => n.payload), paths.map((path) => ({ type: "navigate", path })));
@@ -275,6 +275,11 @@ test("relay drops a navigate request whose path is not this app's own", () => {
 		// A URL parser reads these as //evil.example.
 		{ type: "navigate", path: "/\\evil.example" },
 		{ type: "navigate", path: "/\t/evil.example" },
+		// Dot segments that resolve to a pathname starting with "//".
+		{ type: "navigate", path: "/..//evil.example" },
+		{ type: "navigate", path: "/.//evil.example" },
+		{ type: "navigate", path: "/a/..//evil.example/x" },
+		{ type: "navigate", path: "/%2e%2e//evil.example" },
 		{ type: "navigate", path: `/${"a".repeat(2048)}` },
 	]) controller.relay(dockWin, message);
 	assert.equal(notes.length, before);

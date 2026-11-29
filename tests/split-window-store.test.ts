@@ -139,10 +139,10 @@ describe("dockPath", () => {
 describe("validNavigatePath", () => {
 	// The conversation window's own check of a navigate request, mirroring the relay's.
 	it("accepts this app's own routes, up to 2048 characters", () => {
-		for (const path of ["/", "/chat/new", "/chat/chat_2?prompt=hi#m1", "/plugins/motion/main", `/${"a".repeat(2047)}`]) assert.equal(validNavigatePath(path), true, path);
+		for (const path of ["/", "/chat/new", "/chat/chat_2?prompt=hi#m1", "/chat/chat_1?x=1#y", "/plugins/motion/main", `/${"a".repeat(2047)}`]) assert.equal(validNavigatePath(path), true, path);
 	});
 	it("rejects another origin, a scheme, a relative path and an oversized one", () => {
-		for (const path of ["", "chat/new", "//evil.example/x", "https://x", "javascript:alert(1)", "/\\evil.example", "/\t/evil.example", `/${"a".repeat(2048)}`, 42, undefined]) {
+		for (const path of ["", "chat/new", "//evil.example/x", "https://x", "javascript:alert(1)", "/\\evil.example", "/\t/evil.example", "/..//evil.example", "/.//evil.example", "/a/..//evil.example/x", "/%2e%2e//evil.example", `/${"a".repeat(2048)}`, 42, undefined]) {
 			assert.equal(validNavigatePath(path), false, String(path));
 		}
 	});
