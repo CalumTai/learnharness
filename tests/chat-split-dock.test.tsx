@@ -145,6 +145,8 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 		dockMaxHeight: () => /--dock-max-h:\s*([^;]+)/.exec(fixture.document.querySelector('[data-dock-layout="fill"] > div')?.getAttribute("style") ?? "")?.[1]?.trim(),
 		href: () => window.location.href,
 		composerValue: () => { const field = fixture.document.querySelector<HTMLElement>('[data-testid="composer"] [data-file-path-input]'); return field ? readPathInput(field) : null; },
+		/** A dock field's value, by the field's testid. */
+		fieldValue: (testid: string) => { const field = fixture.document.querySelector<HTMLElement>(`[data-testid="${testid}"] [data-file-path-input]`); return field ? readPathInput(field) : null; },
 		labels: () => Array.from(fixture.document.querySelectorAll<HTMLElement>('[data-testid="composer"] button[aria-label]'), (button) => button.getAttribute("aria-label")!),
 		async message(message: SplitMessage) {
 			assert.ok(deliver, "the store relays the bridge's messages");
@@ -360,6 +362,51 @@ describe("dock window: forwarded requests", () => {
 			assert.ok(labels.includes("View cited tutor text: roots"), "the citation still opens its source");
 			for (const label of labels) assert.doesNotMatch(label, /^(Add comment|Edit)/, `no edit control: ${label}`);
 			assert.ok(labels.includes("Comment on plan node Roots: Roots"), "the plan-step chip opens its card to read");
+		} finally { await chat.close(); }
+	});
+
+	it("a plan-step chip's label opens its read-only card, which closes on an outside click", async () => {
+		const chat = await mountDock(lesson);
+		try {
+			await chat.message({ type: "insert-link", chatId: "one", link: serializePlanNodeComment({ version: 1, kind: "plan-node", chatId: "one", messageId: "plan", nodeId: "roots", title: "Roots", comment: "Why roots first?" }) });
+			const label = chat.document.querySelector<HTMLElement>('[data-testid="composer"] [data-testid="plan-node-chip"] button');
+			assert.ok(label, "the chip's label");
+			assert.equal(label.getAttribute("aria-expanded"), "false");
+			await chat.click(label);
+			const card = chat.document.querySelector<HTMLElement>('[data-testid="plan-node-card"]');
+			assert.ok(card, "the card opens");
+			assert.equal(label.getAttribute("aria-expanded"), "true");
+			assert.ok(card.textContent?.includes("Roots"), "the step's title");
+			assert.ok(card.textContent?.includes("Why roots first?"), "the comment");
+			assert.equal(card.querySelector("button, textarea, input, [contenteditable='true']"), null, "nothing in it edits");
+			await act(async () => { chat.document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true })); });
+			assert.equal(chat.has("plan-node-card"), false, "an outside click closes it");
+			assert.equal(label.getAttribute("aria-expanded"), "false");
+		} finally { await chat.close(); }
+	});
+
+	it("a forwarded file path goes to the focused dock field, not the primary input", async () => {
+		const chat = await mountDock(teachCheck);
+		try {
+			await chat.click(chat.document.querySelector<HTMLElement>('[data-testid="teach-check-reveal"]')!);
+			// Revealed: the question's "Your thinking" is the primary input,
+			// the reading-thinking field the other dock field.
+			const reading = chat.document.querySelector<HTMLElement>('[data-testid="reading-thinking-field"] [data-file-path-input]');
+			assert.ok(reading, "the reading-thinking field");
+			assert.equal(chat.fieldValue("thinking-field"), "");
+			await act(async () => { reading.focus(); });
+			assert.equal(chat.document.activeElement, reading);
+			await chat.message({ type: "insert-path", chatId: "one", path: "/Users/me/notes.pdf" });
+			assert.equal(chat.fieldValue("reading-thinking-field"), quoteFilePath("/Users/me/notes.pdf"), "the focused field takes it");
+			assert.equal(chat.fieldValue("thinking-field"), "", "not the primary input");
+			// Focus moves off the fields (a button), as a click elsewhere would.
+			const elsewhere = chat.document.querySelector<HTMLElement>('[data-testid="ask-first"]');
+			assert.ok(elsewhere, "a dock control that is not a field");
+			await act(async () => { elsewhere.focus(); });
+			assert.equal(chat.document.activeElement, elsewhere);
+			await chat.message({ type: "insert-path", chatId: "one", path: "/Users/me/slides.pdf" });
+			assert.equal(chat.fieldValue("thinking-field"), quoteFilePath("/Users/me/slides.pdf"), "unfocused, the primary input takes it");
+			assert.equal(chat.fieldValue("reading-thinking-field"), quoteFilePath("/Users/me/notes.pdf"));
 		} finally { await chat.close(); }
 	});
 
