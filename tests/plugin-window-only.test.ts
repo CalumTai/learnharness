@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { PluginFrontendManager } from "../components/plugin-manager.ts";
+import { windowOnlyPlugin } from "../components/plugins.tsx";
 import type { PluginInfo } from "../src/core/plugins.ts";
 
 const plugin = (id: string): PluginInfo => ({ id, origin: "community", enabled: true, status: "active", revision: "1", manifest: {
@@ -30,4 +31,15 @@ it("the main window activates every enabled plugin", async t => {
 	for (const f of [all, unset]) { f.created.reconcile([plugin("motion"), plugin("ipad-scratchpad")]); await tick(); }
 	assert.deepEqual(all.activated.sort(), ["ipad-scratchpad", "motion"]);
 	assert.deepEqual(unset.activated.sort(), ["ipad-scratchpad", "motion"]);
+});
+
+it("the window's own URL names the one plugin it loads: a plugin view window, never the split's dock window", () => {
+	const at = (href: string) => new URL(href, "http://fixture");
+	assert.equal(windowOnlyPlugin(at("/plugins/motion/main?lhWindow=1")), "motion");
+	// The dock window renders question types from every plugin.
+	assert.equal(windowOnlyPlugin(at("/chat/x?lhWindow=1&lhSplit=dock")), undefined);
+	assert.equal(windowOnlyPlugin(at("/split?lhWindow=1&lhSplit=dock")), undefined);
+	// A main window, on a plugin view or anywhere else.
+	assert.equal(windowOnlyPlugin(at("/plugins/motion/main")), undefined);
+	assert.equal(windowOnlyPlugin(at("/chat/x")), undefined);
 });

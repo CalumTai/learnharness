@@ -40,6 +40,14 @@ export function createPluginWindowOwner(host: PluginHost) {
 	};
 }
 
+/** The one plugin a window loads, named by its URL: a plugin view's own window
+ * (/plugins/<id>/…?lhWindow=1). Any other window, the split's dock window
+ * included (it renders every plugin's question types), loads them all. */
+export function windowOnlyPlugin({ pathname, search }: { pathname: string; search: string }): string | undefined {
+	if (!new URLSearchParams(search).has("lhWindow")) return undefined;
+	return /^\/plugins\/([^/]+)\//.exec(pathname)?.[1];
+}
+
 declare global {
 	interface Window {
 		__lhImportPlugin?: (url: string) => Promise<PluginFrontendModule>;
@@ -83,10 +91,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 				reservedCodeBlockLanguages: [BUILTIN_MERMAID_LANGUAGE], reservedToolNames: reservedToolRendererNames(),
 				fetch: (...args) => fetch(...args), importModule: importPluginModule,
 				pathname: () => window.location.pathname, navigate: path => routerRef.current.push(path),
-				onlyPlugin: () => {
-					if (!new URLSearchParams(window.location.search).has("lhWindow")) return undefined;
-					return /^\/plugins\/([^/]+)\//.exec(window.location.pathname)?.[1];
-				},
+				onlyPlugin: () => windowOnlyPlugin(window.location),
 				openViewWindow: (pluginId, viewId) => {
 					// Already the detached window: stay here (navigate) instead of opening another.
 					if (!window.lh?.openPluginWindow || new URLSearchParams(window.location.search).has("lhWindow")) return false;
