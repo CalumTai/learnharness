@@ -74,6 +74,12 @@ can sit on another monitor.
 17. **A file dropped on the conversation window while split goes to the
     second window's message box.**
 18. **Citation and plan-step chips in the second window show no pencil.**
+19. **Plugin top-bar buttons during a split:** the lesson's plugin buttons
+    (for example Drawing Pad's Draw) appear in the second window's top
+    strip. In the conversation window, buttons of plugins that feed an
+    answer are hidden while split.
+20. **Navigation shortcuts pressed in the second window act on the
+    conversation window**; the second window follows as usual.
 14. **The margin plan diagram is hidden in both windows while split.** The
     top-bar plan chip still opens the full plan.
 
