@@ -269,10 +269,10 @@ the lesson dock), `"none"` (no split yet), or `"unavailable"` (no desktop app).
 split; it does nothing when the role is `"unavailable"` or `"dock"`. `ctx.app.onSplitChange(listener)`
 runs after the role changes and returns an unsubscribe; it also ends when the plugin is
 disabled. Without the desktop app these methods are inert: the role stays `"unavailable"`.
-In the dock window, `openSession`, `openHome` and `openView` (and `openViewInWindow` when it
-navigates) move the conversation window, and the dock window follows it. While split, the
-conversation window's top bar leaves out the actions of a plugin that registered a submission
-interceptor; the dock window's top band shows them.
+In the dock window, `openSession`, `openHome` and `openView` move the conversation window, and
+the dock window follows it; `openViewInWindow` opens the view in its own window, as from a main
+window. While split, the conversation window leaves out the top-bar actions and action
+shortcuts of a plugin that registered a submission interceptor; they work in the dock window.
 
 ### Actions
 

@@ -153,7 +153,9 @@ async function mountPluginHost(role: BridgeRole) {
 	const saved = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 	Object.assign(globalThis, globals);
 	let context: PluginFrontendContext | undefined;
-	Object.defineProperty(dom.window, "lh", { configurable: true, value: { split: bridge } });
+	// The desktop bridge's plugin-window request, recorded.
+	const opened: Array<[string, string]> = [];
+	Object.defineProperty(dom.window, "lh", { configurable: true, value: { split: bridge, openPluginWindow: (pluginId: string, viewId: string) => { opened.push([pluginId, viewId]); } } });
 	Object.defineProperty(dom.window, "location", { configurable: true, value: new URL(role === "dock" ? "http://fixture/chat/chat_1?lhWindow=1&lhSplit=dock" : "http://fixture/chat/chat_1") });
 	Object.assign(dom.window, { __lhImportPlugin: async () => ({ activate(ctx: PluginFrontendContext) { context = ctx; } }) });
 	splitStore();
@@ -169,7 +171,7 @@ async function mountPluginHost(role: BridgeRole) {
 	await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
 	if (!context) { await act(async () => { root.unmount(); }); restore(); assert.fail("the plugin activated"); }
 	return {
-		app: context.app, navigations,
+		app: context.app, navigations, opened,
 		async close() {
 			await act(async () => { root.unmount(); });
 			await new Promise((resolve) => setTimeout(resolve, 5));
@@ -179,26 +181,36 @@ async function mountPluginHost(role: BridgeRole) {
 }
 
 describe("plugin navigation started in the dock window", () => {
-	it("openSession, openHome, openView and openViewInWindow's fallback ask the conversation window", async () => {
+	it("openSession, openHome and openView ask the conversation window", async () => {
 		const host = await mountPluginHost("dock");
 		try {
 			host.app.openSession("chat_2");
 			host.app.openHome();
 			host.app.openView("main");
-			host.app.openViewInWindow("main");
-			assert.deepEqual(sent, ["/chat/chat_2", "/", "/plugins/fixture/main", "/plugins/fixture/main"].map((path) => ({ type: "navigate", path })));
+			assert.deepEqual(sent, ["/chat/chat_2", "/", "/plugins/fixture/main"].map((path) => ({ type: "navigate", path })));
 			assert.deepEqual(host.navigations, [], "no router navigation here");
 		} finally { await host.close(); }
 	});
 
-	it("unsplit, they navigate this window as before", async () => {
+	it("openViewInWindow opens the view in its own window and moves neither window (decision 22)", async () => {
+		const host = await mountPluginHost("dock");
+		try {
+			host.app.openViewInWindow("main");
+			assert.deepEqual(host.opened, [["fixture", "main"]]);
+			assert.deepEqual(sent, [], "no navigate message");
+			assert.deepEqual(host.navigations, []);
+		} finally { await host.close(); }
+	});
+
+	it("unsplit, they navigate this window as before and openViewInWindow opens a window", async () => {
 		const host = await mountPluginHost("none");
 		try {
 			host.app.openSession("chat_2");
 			host.app.openHome();
 			host.app.openView("main");
 			host.app.openViewInWindow("main");
-			assert.deepEqual(host.navigations, ["/chat/chat_2", "/", "/plugins/fixture/main", "/plugins/fixture/main"]);
+			assert.deepEqual(host.navigations, ["/chat/chat_2", "/", "/plugins/fixture/main"]);
+			assert.deepEqual(host.opened, [["fixture", "main"]]);
 			assert.deepEqual(sent, []);
 		} finally { await host.close(); }
 	});

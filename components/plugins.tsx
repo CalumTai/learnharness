@@ -48,6 +48,15 @@ export function windowOnlyPlugin({ pathname, search }: { pathname: string; searc
 	return /^\/plugins\/([^/]+)\//.exec(pathname)?.[1];
 }
 
+/** Whether openViewInWindow asks the desktop app for a separate plugin window
+ * from this window. Only a plugin view's own window (/plugins/…?lhWindow=1)
+ * stays and navigates in place; a main window and the split's dock window
+ * (lhSplit=dock) open one (owner decision 22). */
+export function opensPluginWindow({ pathname, search }: { pathname: string; search: string }): boolean {
+	const query = new URLSearchParams(search);
+	return !(query.has("lhWindow") && !query.has("lhSplit") && pathname.startsWith("/plugins/"));
+}
+
 declare global {
 	interface Window {
 		__lhImportPlugin?: (url: string) => Promise<PluginFrontendModule>;
@@ -95,8 +104,8 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 				pathname: () => window.location.pathname, navigate: path => navigateApp(path, target => routerRef.current.push(target)),
 				onlyPlugin: () => windowOnlyPlugin(window.location),
 				openViewWindow: (pluginId, viewId) => {
-					// Already the detached window: stay here (navigate) instead of opening another.
-					if (!window.lh?.openPluginWindow || new URLSearchParams(window.location.search).has("lhWindow")) return false;
+					// A plugin view's own window stays here (navigate) instead of opening another.
+					if (!window.lh?.openPluginWindow || !opensPluginWindow(window.location)) return false;
 					window.lh.openPluginWindow(pluginId, viewId);
 					return true;
 				},

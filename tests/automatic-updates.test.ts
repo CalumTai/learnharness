@@ -61,7 +61,7 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		focused = false;
 		destroyed = false;
 		constructor() { super(); windows.push(this); }
-		loadURL() { this.webContents.loading = true; }
+		loadURL(url: string) { this.webContents.loading = true; this.webContents.url = url; }
 		isDestroyed() { return this.destroyed; }
 		close() { if (this.destroyed) return; this.destroyed = true; this.emit("closed"); }
 		setSize() {}
@@ -378,6 +378,27 @@ describe("split screen wiring", () => {
 		toggle(from(main), "chat_1");
 		assert.equal(f.windows.length, count + 1, "the dock window opens from the main window");
 		assert.deepEqual(changed(main), ["conversation"]);
+	});
+
+	it("the dock window opens a plugin view in its own window, which is neither a main window nor the dock", async () => {
+		const { f, toggle, main } = await split();
+		toggle(from(main), "chat_1");
+		const dock = f.windows.at(-1)!;
+		assert.equal(dock.webContents.url, `${app}/chat/chat_1?lhWindow=1&lhSplit=dock`);
+		const open = f.listeners.get("lh:open-plugin-window") as unknown as (event: unknown, target: unknown) => void;
+		const count = f.windows.length;
+		open(from(dock), { pluginId: "motion", viewId: "main" });
+		assert.equal(f.windows.length, count + 1, "the dock window is a trusted sender");
+		const view = f.windows.at(-1)!;
+		assert.equal(view.webContents.url, `${app}/plugins/motion/main?lhWindow=1`);
+		const role = f.handles.get("lh:split:role") as unknown as (event: unknown) => string;
+		assert.equal(role(from(view)), "none", "not the split's dock window");
+		assert.equal(role(from(dock)), "dock");
+		f.windows.splice(0, f.windows.length, view, dock, main);
+		assert.equal(f.run("firstMainWindow()"), main, "not a main window");
+		toggle(from(view), "chat_2");
+		assert.deepEqual(changed(main), ["conversation"], "nor can it end or start a split");
+		assert.equal(dock.isDestroyed(), false);
 	});
 
 	it("a dock renderer that is gone or a failed main-frame load ends the split; an aborted load does not", async () => {
