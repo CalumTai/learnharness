@@ -63,6 +63,11 @@ can sit on another monitor.
     conversation window has no effect on the card.
 13. **Closing the conversation window ends the split** and closes the second
     window. The next app window starts unsplit.
+15. **Passage links in the second window act in the conversation window.**
+    "Show in the lesson" on a side-question passage and a click on a
+    citation chip scroll the conversation window to the passage and
+    highlight it, switching lesson first when the citation is from another
+    lesson.
 14. **The margin plan diagram is hidden in both windows while split.** The
     top-bar plan chip still opens the full plan.
 
