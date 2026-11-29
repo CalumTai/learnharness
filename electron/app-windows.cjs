@@ -13,4 +13,10 @@ function isMainWindowUrl(url) {
 	}
 }
 
-module.exports = { isMainWindowUrl };
+/** The window an app-level request acts on (Check for Updates, a second launch): the first
+ *  main window, else the first window as before; undefined when there is none. */
+function preferMainWindow(windows, urlOf) {
+	return windows.find((win) => isMainWindowUrl(urlOf(win))) ?? windows[0];
+}
+
+module.exports = { isMainWindowUrl, preferMainWindow };

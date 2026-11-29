@@ -29,7 +29,7 @@ const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
 const { createSplitController } = require("./split-window.cjs");
-const { isMainWindowUrl } = require("./app-windows.cjs");
+const { isMainWindowUrl, preferMainWindow } = require("./app-windows.cjs");
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
 const { desktopAPIHeaders } = require("./desktop-api.cjs");
@@ -139,7 +139,7 @@ if (process.argv.includes("--browser-service")) {
 		app.quit();
 	} else {
 		app.on("second-instance", () => {
-			const win = BrowserWindow.getAllWindows()[0];
+			const win = firstMainWindow();
 			if (win) {
 				if (win.isMinimized()) win.restore();
 				win.focus();
@@ -579,11 +579,26 @@ function setupAutoUpdater() {
 	});
 }
 
+/** A window's page URL ("" while it has none, or once it is gone). */
+function windowUrl(win) {
+	try {
+		return win.webContents.getURL();
+	} catch {
+		return "";
+	}
+}
+
+/** The window app-level requests act on (a second launch, Check for Updates): a main
+ *  window, never the split's dock window or a plugin window while a main window exists. */
+function firstMainWindow() {
+	return preferMainWindow(BrowserWindow.getAllWindows(), windowUrl);
+}
+
 /** One result surface for manual checks. Preload buffers the navigation
  * request until React subscribes, including when all macOS windows closed. */
 function checkForUpdatesFromMenu() {
 	try {
-		const win = BrowserWindow.getAllWindows()[0] ?? reopenWindow?.();
+		const win = firstMainWindow() ?? reopenWindow?.();
 		if (win) {
 			if (win.isMinimized()) win.restore();
 			win.focus();
@@ -908,7 +923,7 @@ async function main() {
 			});
 		},
 		// Only a main window starts a split: a plugin window or the dock window (URL with lhWindow) never does.
-		eligible: win => isMainWindowUrl(win.webContents.getURL()),
+		eligible: win => isMainWindowUrl(windowUrl(win)),
 	});
 	const trustedSplitSender = event => trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) && trustedSender(event, new URL(url).origin, BrowserWindow);
 	ipcMain.handle("lh:split:role", event => {

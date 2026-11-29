@@ -42,6 +42,8 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 	const updater = new FakeUpdater();
 	class FakeWebContents extends EventEmitter {
 		mainFrame = { url: "http://127.0.0.1:9000/" };
+		url = "http://127.0.0.1:9000/";
+		getURL() { return this.url; }
 		messages: { channel: string; value: unknown }[] = [];
 		loading = false;
 		fails = false;
@@ -321,6 +323,26 @@ describe("startup, timer, trusted IPC and menu wiring", () => {
 		assert.ok(win.webContents.messages.some(message => message.channel === "lh:open-settings"));
 		f.menuCheck(); win.webContents.emit("did-finish-load");
 		assert.equal(win.webContents.messages.filter(message => message.channel === "lh:open-settings").length, 2);
+	});
+
+	it("menu opens General in a main window, never the split's dock window or a plugin window", async () => {
+		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.run("main()");
+		const main = f.windows[0]!; main.webContents.loading = false;
+		const dock = f.window(); dock.webContents.url = "http://127.0.0.1:9000/chat/c1?lhWindow=1&lhSplit=dock";
+		const plugin = f.window(); plugin.webContents.url = "http://127.0.0.1:9000/plugins/motion/main?lhWindow=1";
+		f.windows.splice(0, f.windows.length, dock, plugin, main);
+		f.menuCheck();
+		assert.ok(main.webContents.messages.some(message => message.channel === "lh:open-settings"));
+		assert.equal(main.focused, true);
+		for (const other of [dock, plugin]) {
+			assert.equal(other.webContents.messages.some(message => message.channel === "lh:open-settings"), false);
+			assert.equal(other.focused, false);
+		}
+		// A second app launch focuses the same pick.
+		assert.equal(f.run("firstMainWindow()"), main);
+		// With no main window left, the first window, as before.
+		f.windows.splice(0, f.windows.length, plugin, dock);
+		assert.equal(f.run("firstMainWindow()"), plugin);
 	});
 
 	it("menu navigation failure does not prevent its manual check", async () => {
