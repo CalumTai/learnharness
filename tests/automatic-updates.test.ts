@@ -59,8 +59,12 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		webContents = new FakeWebContents();
 		minimized = false;
 		focused = false;
+		destroyed = false;
 		constructor() { super(); windows.push(this); }
 		loadURL() { this.webContents.loading = true; }
+		isDestroyed() { return this.destroyed; }
+		close() { if (this.destroyed) return; this.destroyed = true; this.emit("closed"); }
+		setSize() {}
 		isMinimized() { return this.minimized; }
 		restore() { this.minimized = false; }
 		focus() { this.focused = true; }
@@ -349,5 +353,46 @@ describe("startup, timer, trusted IPC and menu wiring", () => {
 		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.run("main()");
 		f.windows[0]!.webContents.fails = true; f.windows[0]!.webContents.loading = false;
 		f.menuCheck(); assert.equal(f.updater.checks, 1);
+	});
+});
+
+describe("split screen wiring", () => {
+	const app = "http://127.0.0.1:9000";
+	type Win = ReturnType<ReturnType<typeof fixture>["window"]>;
+	const from = (win: Win) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+	const changed = (win: Win) => win.webContents.messages.filter(message => message.channel === "lh:split:changed").map(message => message.value);
+	async function split() {
+		const f = fixture(); await f.run("main()");
+		const toggle = f.listeners.get("lh:split:toggle") as unknown as (event: unknown, chatId: unknown) => void;
+		return { f, toggle, main: f.windows[0]! };
+	}
+
+	it("a plugin window or the dock window never starts a split; a main window does", async () => {
+		const { f, toggle, main } = await split();
+		const plugin = f.run(`createWindow(${JSON.stringify(`${app}/plugins/motion/main?lhWindow=1`)})`) as Win;
+		plugin.webContents.url = `${app}/plugins/motion/main?lhWindow=1`;
+		const count = f.windows.length;
+		toggle(from(plugin), "chat_1");
+		assert.equal(f.windows.length, count, "no dock window from a plugin window");
+		assert.deepEqual(changed(plugin), []);
+		toggle(from(main), "chat_1");
+		assert.equal(f.windows.length, count + 1, "the dock window opens from the main window");
+		assert.deepEqual(changed(main), ["conversation"]);
+	});
+
+	it("a dock renderer that is gone or a failed main-frame load ends the split; an aborted load does not", async () => {
+		for (const failure of ["render-process-gone", "did-fail-load"] as const) {
+			const { f, toggle, main } = await split();
+			toggle(from(main), "chat_1");
+			const dock = f.windows.at(-1)!;
+			dock.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", `${app}/chat/chat_1`, true);
+			dock.webContents.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", `${app}/x.png`, false);
+			assert.deepEqual(changed(main), ["conversation"], "an aborted load or a subframe failure keeps the split");
+			assert.equal(dock.isDestroyed(), false);
+			if (failure === "render-process-gone") dock.webContents.emit("render-process-gone", {}, dock.webContents, { reason: "crashed", exitCode: 1 });
+			else dock.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", `${app}/chat/chat_1`, true);
+			assert.deepEqual(changed(main), ["conversation", "none"], `${failure}: the conversation window gets its dock back`);
+			assert.equal(dock.isDestroyed(), true, `${failure}: the dock window is closed`);
+		}
 	});
 });
