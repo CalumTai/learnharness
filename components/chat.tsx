@@ -64,6 +64,7 @@ import {
 	textPartMessageId,
 	kbdEventForAction as kbdEventForChat,
 	collectCitations,
+	quoteFilePath,
 	serializeCitation,
 	type ChatInput,
 	type ChatSettings,
@@ -90,6 +91,7 @@ import { SessionMessageNavigation } from "@/components/session-navigation";
 import { SelectionToolbar } from "@/components/selection-toolbar";
 import { commentOnPlanNode, createCiteAction, type CitationEditTarget } from "@/components/citation-actions";
 import { INSERT_CITATION_EVENT, type InsertCitationDetail } from "@/components/path-input";
+import { insertFilePaths } from "@/components/file-path-drop-zone";
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
 import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
@@ -1164,14 +1166,21 @@ export function Chat({
 	// over. A passage's side question opens here as the column; a cite or plan
 	// comment lands in the field a cite would use (the last-focused dock
 	// field, else the first), with no comment popover — that edits a chip
-	// against the transcript, which is in the other window. A message for
-	// another lesson (a race while both windows switch) is ignored.
+	// against the transcript, which is in the other window. A file dropped on
+	// the conversation window goes where a drop here would put it (owner).
+	// A message for another lesson (a race while both windows switch) is
+	// ignored.
 	const splitHandoffRef = useRef({ openSideThread, citeInput });
 	splitHandoffRef.current = { openSideThread, citeInput };
 	useEffect(() => {
 		if (!splitDock) return;
 		return splitStore().onMessage((message) => {
-			if ((message.type !== "side-open" && message.type !== "insert-link") || message.chatId !== chatId) return;
+			if ((message.type !== "side-open" && message.type !== "insert-link" && message.type !== "insert-path") || message.chatId !== chatId) return;
+			if (message.type === "insert-path") {
+				try { quoteFilePath(message.path); } catch { return; } // a drop's own validity rule
+				insertFilePaths([message.path], sessionFindScopeRef.current);
+				return;
+			}
 			if (message.type === "side-open") {
 				const { sourceMessageId, questionCallId, passage } = message;
 				splitHandoffRef.current.openSideThread({ anchor: { kind: "composer" }, mode: "panel", sourceMessageId, questionCallId, passage });
@@ -1204,16 +1213,17 @@ export function Chat({
 			navigate: (href) => router.push(href),
 		});
 	}, [chatId, router]);
-	const citationActions = useMemo<CitationActions>(() => ({
-		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
+	const citationActions = useMemo<CitationActions>(() => splitDock ? {
 		// Split dock window (owner): the passage is in the conversation
 		// window's transcript, so that window shows it, opening its lesson
 		// first if it is another one. This window never navigates on a
-		// citation click.
-		openSource: splitDock
-			? (citation) => { splitStore().send({ type: "show-passage", chatId: citation.chatId, link: serializeCitation(citation) }); }
-			: (citation) => revealSource(citation),
-	}), [revealSource, splitDock]);
+		// citation click. No comment editor here, so chips offer no editing.
+		openSource: (citation) => { splitStore().send({ type: "show-passage", chatId: citation.chatId, link: serializeCitation(citation) }); },
+		commentsEditable: false,
+	} : {
+		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
+		openSource: (citation) => revealSource(citation),
+	}, [revealSource, splitDock]);
 	// Split conversation window: a passage clicked in the dock window, shown
 	// here through the same reveal (another lesson's opens that lesson, and
 	// the dock window follows it).
@@ -1791,8 +1801,16 @@ export function Chat({
 				<Shimmer duration={1}>COMPACTING CONTEXT…</Shimmer>
 			</span>
 		),
-		(status === "submitted" || turnInFlight) && (
+		(status === "submitted" || turnInFlight) ? (
 			<PendingTurnIndicator key="pending" evaluating={evaluating} />
+		) : splitDock && status === "streaming" && (
+			// The dock window has no transcript to stream into (owner): from
+			// the first streamed event until the turn settles, this quiet line
+			// keeps the turn visible. Same slot and register; dock window only.
+			<span key="replying" className="flex items-center gap-2 font-ui text-xs font-medium tracking-wide text-muted-foreground">
+				<BrailleSpinner label="Replying" />
+				Tutor is replying…
+			</span>
 		),
 		openingError && <p key="opening" role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>,
 		error && (

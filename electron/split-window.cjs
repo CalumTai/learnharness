@@ -34,6 +34,10 @@ function validMessage(message) {
 			return validChatId(message.chatId) && typeof message.link === "string";
 		case "show-passage":
 			return validChatId(message.chatId) && typeof message.link === "string";
+		case "insert-path":
+			return validChatId(message.chatId) && typeof message.path === "string" && message.path.length > 0;
+		case "lesson-request":
+			return true;
 		default:
 			return false;
 	}

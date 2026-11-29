@@ -92,6 +92,8 @@ declare global {
 			/** Split screen: the lesson's dock in a second window. */
 			split?: {
 				role(): Promise<Exclude<SplitRole, "unavailable">>;
+				/** The same answer, read synchronously (the store's first role). */
+				roleSync?(): Exclude<SplitRole, "unavailable">;
 				toggle(chatId: string | null): void;
 				send(message: SplitMessage): void;
 				onRole(cb: (role: Exclude<SplitRole, "unavailable">) => void): () => void;
@@ -1296,15 +1298,24 @@ function SessionsSidebar() {
 	return detached ? null : <SessionsSidebarBody />;
 }
 
-/** Keeps the two split windows on one lesson: the conversation window announces its route, the dock window follows. */
-function SplitFollower() {
+/** Keeps the two split windows on one lesson: the conversation window announces its route, the dock window follows.
+ *  The dock window also asks once on mount, so a route announced while it was still loading is not lost. */
+export function SplitFollower() {
 	const role = useSplitRole();
 	const pathname = usePathname();
 	const router = useRouter();
+	const pathnameRef = useRef(pathname);
+	pathnameRef.current = pathname;
 	useEffect(() => {
 		if (role !== "conversation") return;
 		splitStore().send({ type: "lesson", chatId: splitLessonId(pathname) });
 	}, [role, pathname]);
+	useEffect(() => {
+		if (role !== "conversation") return;
+		return splitStore().onMessage((message) => {
+			if (message.type === "lesson-request") splitStore().send({ type: "lesson", chatId: splitLessonId(pathnameRef.current) });
+		});
+	}, [role]);
 	useEffect(() => {
 		if (role !== "dock") return;
 		return splitStore().onMessage((message) => {
@@ -1313,6 +1324,10 @@ function SplitFollower() {
 			if (next !== `${window.location.pathname}${window.location.search}`) router.replace(next);
 		});
 	}, [role, router]);
+	// After the listener above (effects run in order), so the answer is heard.
+	useEffect(() => {
+		if (role === "dock") splitStore().send({ type: "lesson-request" });
+	}, [role]);
 	return null;
 }
 

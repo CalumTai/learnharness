@@ -25,6 +25,7 @@ function fixture(resolve: (file: unknown) => string) {
 		ipcRenderer: {
 			on() {}, removeListener() {},
 			send: (...args: unknown[]) => { sent.push(args); },
+			sendSync: (...args: unknown[]) => { sent.push(["sync", ...args]); return "conversation"; },
 			invoke: (...args: unknown[]) => { invoked.push(args); return Promise.resolve(); },
 		},
 	};
@@ -85,6 +86,13 @@ describe("path-only preload bridge", () => {
 			assert.equal(Object.hasOwn(f.bridge, name), false, name);
 		}
 		assert.notEqual(f.bridge.getPathForFile, f.electron.webUtils.getPathForFile, "webUtils itself is not exposed");
+	});
+
+	it("the split bridge reads this window's role synchronously over its own channel", () => {
+		const f = fixture(() => "");
+		const split = f.bridge.split as { roleSync(): string };
+		assert.equal(split.roleSync(), "conversation");
+		assert.deepEqual(f.sent, [["sync", "lh:split:role-sync"]]);
 	});
 
 	it("folder picker invokes only its whitelisted mode, never forwarding renderer options", async () => {

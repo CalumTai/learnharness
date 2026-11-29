@@ -904,6 +904,15 @@ async function main() {
 		if (!trustedSplitSender(event)) return "none";
 		return split().roleOf(BrowserWindow.fromWebContents(event.sender));
 	});
+	// The synchronous twin, for the renderer's first render after a reload.
+	// Always answer: a sync sender blocks until returnValue is set.
+	ipcMain.on("lh:split:role-sync", event => {
+		try {
+			event.returnValue = trustedSplitSender(event) ? split().roleOf(BrowserWindow.fromWebContents(event.sender)) : "none";
+		} catch {
+			event.returnValue = "none";
+		}
+	});
 	ipcMain.on("lh:split:toggle", (event, chatId) => {
 		if (!trustedSplitSender(event)) return;
 		split().toggle(BrowserWindow.fromWebContents(event.sender), typeof chatId === "string" ? chatId : null);

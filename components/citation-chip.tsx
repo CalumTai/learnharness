@@ -15,6 +15,9 @@ export type ComposerCitationSource = { start: number; end: number; link: string;
 export interface CitationActions {
 	openSource?: (citation: TutorCitation, anchor: HTMLElement) => void;
 	editComment?: (citation: ComposerCitation, source: ComposerCitationSource) => void;
+	/** false: there is no comment editor (the split screen's dock window),
+	 *  so composer chips show no edit control. Unset: editable as always. */
+	commentsEditable?: false;
 }
 export const CitationActionsContext = createContext<CitationActions | null>(null);
 
@@ -59,6 +62,7 @@ export function CitationChip({ citation, variant, contentEditable, source }: Cit
 		};
 	}, [cardOpen, controller]);
 	const openSource = (anchor: HTMLElement) => actions?.openSource?.(citation, anchor);
+	const editable = variant === "composer" && actions?.commentsEditable !== false;
 	return (
 		<span
 			data-testid="citation-chip"
@@ -78,7 +82,7 @@ export function CitationChip({ citation, variant, contentEditable, source }: Cit
 				<Quote aria-hidden="true" className="size-3.5 shrink-0" />
 				<span className="min-w-0 truncate">{label}</span>
 			</button>
-			{variant === "composer" ? (
+			{editable ? (
 				<button
 					type="button"
 					aria-label={citation.comment ? "Edit citation comment" : "Add comment to citation"}
@@ -126,6 +130,9 @@ export function PlanNodeChip({ planNode, variant, contentEditable, source }: {
 		};
 	}, [cardOpen, controller]);
 	const edit = () => { if (source) actions?.editComment?.(planNode, source); };
+	// Without a comment editor a composer chip reads like a transcript one:
+	// the label opens the node's title and comment.
+	const editable = variant === "composer" && actions?.commentsEditable !== false;
 	return (
 		<span
 			data-testid="plan-node-chip"
@@ -135,17 +142,17 @@ export function PlanNodeChip({ planNode, variant, contentEditable, source }: {
 			<button
 				ref={labelRef}
 				type="button"
-				aria-label={variant === "composer" ? `Edit comment on plan node ${planNode.title}: ${label}` : `Comment on plan node ${planNode.title}: ${label}`}
-				aria-expanded={variant === "transcript" ? cardOpen : undefined}
+				aria-label={editable ? `Edit comment on plan node ${planNode.title}: ${label}` : `Comment on plan node ${planNode.title}: ${label}`}
+				aria-expanded={editable ? undefined : cardOpen}
 				title={planNode.title}
 				className="inline-flex min-w-0 items-center gap-1 text-left"
 				onPointerDown={(event) => event.preventDefault()}
-				onClick={() => { if (variant === "composer") edit(); else setCardOpen((open) => !open); }}
+				onClick={() => { if (editable) edit(); else setCardOpen((open) => !open); }}
 			>
 				<Workflow aria-hidden="true" className="size-3.5 shrink-0" />
 				<span className="min-w-0 truncate">{label}</span>
 			</button>
-			{variant === "composer" ? (
+			{editable ? (
 				<button
 					type="button"
 					aria-label={planNode.comment ? "Edit plan node comment" : "Add comment to plan node"}

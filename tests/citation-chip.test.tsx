@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { CitationChip } from "../components/citation-chip.tsx";
+import { CitationActionsContext, CitationChip, PlanNodeChip } from "../components/citation-chip.tsx";
 import type { TutorCitation } from "../src/core/citations.ts";
 
 const citation: TutorCitation = { version: 1, chatId: "c", messageId: "m", text: "the derivatives multiply", start: 0, end: 24, prefix: "", suffix: "" };
@@ -25,10 +25,35 @@ describe("CitationChip", () => {
 		assert.ok(document.querySelector('button[aria-label="Edit citation comment"]'));
 	});
 
+	it("without a comment editor the composer chip still opens its source but has no pencil", () => {
+		const document = documentFor(<CitationActionsContext.Provider value={{ commentsEditable: false }}><CitationChip citation={citation} variant="composer" contentEditable={false} /></CitationActionsContext.Provider>);
+		const buttons = [...document.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+		assert.deepEqual(buttons, ["View cited tutor text: the derivatives multiply"]);
+	});
+
 	it("transcript variant has no pencil", () => {
 		const document = documentFor(<CitationChip citation={citation} variant="transcript" />);
 		assert.equal(document.querySelector('button[aria-label="Add comment to citation"]'), null);
 		assert.ok(document.querySelector('[data-testid="citation-chip"]'));
+	});
+});
+
+describe("PlanNodeChip", () => {
+	const planNode = { version: 1 as const, kind: "plan-node" as const, chatId: "c", messageId: "m", nodeId: "n", title: "Roots" };
+	it("composer variant edits its comment", () => {
+		const document = documentFor(<PlanNodeChip planNode={planNode} variant="composer" contentEditable={false} />);
+		const buttons = [...document.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+		assert.equal(buttons.length, 2);
+		assert.match(buttons[0]!, /^Edit comment on plan node Roots/);
+		assert.equal(buttons[1], "Add comment to plan node");
+	});
+
+	it("without a comment editor the composer chip only opens the node's card", () => {
+		const document = documentFor(<CitationActionsContext.Provider value={{ commentsEditable: false }}><PlanNodeChip planNode={planNode} variant="composer" contentEditable={false} /></CitationActionsContext.Provider>);
+		const buttons = [...document.querySelectorAll("button")];
+		assert.equal(buttons.length, 1);
+		assert.match(buttons[0]!.getAttribute("aria-label")!, /^Comment on plan node Roots/);
+		assert.equal(buttons[0]!.getAttribute("aria-expanded"), "false");
 	});
 });
 

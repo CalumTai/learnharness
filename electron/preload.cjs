@@ -99,6 +99,9 @@ contextBridge.exposeInMainWorld("lh", {
 	// Split screen: a second window holds the lesson's dock.
 	split: {
 		role: () => ipcRenderer.invoke("lh:split:role"),
+		// The same answer, synchronously: a reloaded window's first render
+		// must already know whether its dock is in the other window.
+		roleSync: () => ipcRenderer.sendSync("lh:split:role-sync"),
 		toggle: (chatId) => ipcRenderer.send("lh:split:toggle", chatId),
 		send: (message) => ipcRenderer.send("lh:split:send", message),
 		onRole: (cb) => {

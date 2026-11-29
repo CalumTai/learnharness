@@ -6,7 +6,9 @@ import { Chat } from "../components/chat.tsx";
 import { INSERT_CITATION_EVENT, type InsertCitationDetail } from "../components/path-input.tsx";
 import { findCurrentSurfaceBoundary } from "../components/plugin-surface-targets.ts";
 import { splitStore, type SplitMessage } from "../components/split-window.ts";
-import { serializeCitation } from "../src/core/citations.ts";
+import { readPathInput } from "../components/path-input-dom.ts";
+import { serializeCitation, serializePlanNodeComment } from "../src/core/citations.ts";
+import { quoteFilePath } from "../src/core/file-paths.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { linkedomHydrationArtifacts, mountPluginChrome } from "./helpers/plugin-chrome.tsx";
@@ -35,6 +37,20 @@ const assistant = (id: string, content: unknown[], stopReason: "stop" | "toolUse
 const user = (id: string, text: string): LhMessage => ({ id, role: "user", content: [{ type: "text", text }], timestamp: 1 }) as LhMessage;
 const toolResult = (toolCallId: string, toolName: string, details?: unknown): LhMessage =>
 	({ id: `r-${toolCallId}`, role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: "ok" }], details, isError: false, timestamp: 1 }) as LhMessage;
+/** A running turn's stream the test feeds: events, then the [DONE] terminal. */
+function turnStream() {
+	let controller!: ReadableStreamDefaultController<Uint8Array>;
+	const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+	const encoder = new TextEncoder();
+	const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+	return {
+		body,
+		async send(event: unknown) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); await settle(); },
+		async done() { controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close(); await settle(); },
+	};
+}
+// The turn's first applied event: an assistant message starts streaming.
+const messageStart = { type: "message_start", message: { role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture", timestamp: 2, stopReason: "stop", usage, content: [] } };
 const TREE = { nodes: [{ id: "roots", title: "Roots" }, { id: "factoring", title: "Factoring" }], edges: [{ from: "roots", to: "factoring" }], version: 1 };
 
 // Unsplit, this lesson shows a learner row in the transcript and a plan chip
@@ -74,8 +90,10 @@ const teachCheck: LhMessage[] = [
 	], "toolUse"),
 ];
 
-async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate, kind, pageRole = true }: {
+async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate, kind, pageRole = true, stream }: {
 	initialError?: string; initiallyInFlight?: boolean; hydrate?: boolean; kind?: "teach" | "practice";
+	/** The running turn's stream (initiallyInFlight); otherwise it never answers. */
+	stream?: ReturnType<typeof turnStream>;
 	/** As app/chat/[id]/page.tsx passes it for ?lhSplit=dock. */
 	pageRole?: boolean;
 } = {}) {
@@ -113,9 +131,8 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 			if (url === "/api/settings") return Response.json({ settings: null });
 			if (url === "/api/chats/one") return Response.json({ id: "one", messages });
 			if (url === "/api/chats/one/side-chats") return Response.json({ threads: [], answering: {} });
-			if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: !!initiallyInFlight });
-			// The running turn's stream stays open for the whole test.
-			if (url.startsWith("/api/chats/one/stream")) return new Promise<Response>(() => {});
+			if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: !!initiallyInFlight && !stream });
+			if (url.startsWith("/api/chats/one/stream")) return stream ? new Response(stream.body) : new Promise<Response>(() => {});
 			assert.fail(`Unexpected fixture request: ${url}`);
 		},
 	}).catch((error: unknown) => { restoreGlobals(); throw error; });
@@ -127,6 +144,8 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 		/** The --dock-max-h the dock's block sets: "none" uncaps the question / practice area. */
 		dockMaxHeight: () => /--dock-max-h:\s*([^;]+)/.exec(fixture.document.querySelector('[data-dock-layout="fill"] > div')?.getAttribute("style") ?? "")?.[1]?.trim(),
 		href: () => window.location.href,
+		composerValue: () => { const field = fixture.document.querySelector<HTMLElement>('[data-testid="composer"] [data-file-path-input]'); return field ? readPathInput(field) : null; },
+		labels: () => Array.from(fixture.document.querySelectorAll<HTMLElement>('[data-testid="composer"] button[aria-label]'), (button) => button.getAttribute("aria-label")!),
 		async message(message: SplitMessage) {
 			assert.ok(deliver, "the store relays the bridge's messages");
 			await act(async () => { deliver!(message); });
@@ -209,6 +228,21 @@ describe("dock window layout", () => {
 		const chat = await mountDock(lesson, { initiallyInFlight: true });
 		try {
 			assert.ok(chat.text().includes("THINKING…"));
+		} finally { await chat.close(); }
+	});
+
+	it("once the reply streams, a quiet line says so until the turn settles", async () => {
+		const stream = turnStream();
+		const chat = await mountDock(lesson, { initiallyInFlight: true, stream });
+		try {
+			assert.ok(chat.text().includes("THINKING…"), "before the first event");
+			assert.equal(chat.text().includes("Tutor is replying…"), false);
+			await stream.send(messageStart);
+			assert.equal(chat.text().includes("THINKING…"), false, "the stream has begun");
+			assert.ok(chat.text().includes("Tutor is replying…"), "mid-stream");
+			await stream.done();
+			assert.equal(chat.text().includes("Tutor is replying…"), false, "settled");
+			assert.equal(chat.text().includes("THINKING…"), false);
 		} finally { await chat.close(); }
 	});
 });
@@ -300,6 +334,32 @@ describe("dock window: forwarded requests", () => {
 			assert.deepEqual(sent, [{ type: "show-passage", chatId: "two", link }]);
 			assert.deepEqual(chat.navigations, [], "the dock window never navigates on a citation click");
 			assert.equal(chat.href(), href);
+		} finally { await chat.close(); }
+	});
+
+	it("a file path forwarded for this lesson lands in the message box, as a local drop puts it", async () => {
+		const chat = await mountDock(lesson);
+		try {
+			await chat.message({ type: "insert-path", chatId: "two", path: "/Users/me/notes.pdf" });
+			await chat.message({ type: "insert-path", chatId: "one", path: "notes.pdf" });
+			assert.equal(chat.composerValue(), "", "another lesson's path and a path that is not rooted are ignored");
+			await chat.message({ type: "insert-path", chatId: "one", path: "/Users/me/notes.pdf" });
+			await chat.message({ type: "insert-path", chatId: "one", path: "/Users/me/course notes.pdf" });
+			assert.equal(chat.composerValue(), `${quoteFilePath("/Users/me/notes.pdf")} ${quoteFilePath("/Users/me/course notes.pdf")}`);
+		} finally { await chat.close(); }
+	});
+
+	it("chips in the message box have no edit control (no comment editor here)", async () => {
+		const chat = await mountDock(lesson);
+		try {
+			await chat.message({ type: "insert-link", chatId: "one", link: serializeCitation(rootsCitation("one")) });
+			await chat.message({ type: "insert-link", chatId: "one", link: serializePlanNodeComment({ version: 1, kind: "plan-node", chatId: "one", messageId: "plan", nodeId: "roots", title: "Roots" }) });
+			assert.equal(chat.has("citation-chip"), true);
+			assert.equal(chat.has("plan-node-chip"), true);
+			const labels = chat.labels();
+			assert.ok(labels.includes("View cited tutor text: roots"), "the citation still opens its source");
+			for (const label of labels) assert.doesNotMatch(label, /^(Add comment|Edit)/, `no edit control: ${label}`);
+			assert.ok(labels.includes("Comment on plan node Roots: Roots"), "the plan-step chip opens its card to read");
 		} finally { await chat.close(); }
 	});
 

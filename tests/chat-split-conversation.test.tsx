@@ -6,7 +6,11 @@ import { Chat } from "../components/chat.tsx";
 import { isDictationActive } from "../components/dictation-state.ts";
 import { citationSourceHref } from "../components/citation-source.ts";
 import { sideOpenMessage, splitStore, type SplitMessage } from "../components/split-window.ts";
-import { serializeCitation } from "../src/core/citations.ts";
+import { FilePathDropZone } from "../components/file-path-drop-zone.tsx";
+import { INSERT_CITATION_EVENT } from "../components/path-input.tsx";
+import { readPathInput } from "../components/path-input-dom.ts";
+import { serializeCitation, serializePlanNodeComment } from "../src/core/citations.ts";
+import { quoteFilePath } from "../src/core/file-paths.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
@@ -76,7 +80,17 @@ const fakeMicrophone = {
 	},
 };
 
-async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { kind?: "teach" | "practice" } = {}) {
+// The turn's first applied event: an assistant message starts streaming.
+const messageStart = { type: "message_start", message: { role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture", timestamp: 2, stopReason: "stop", usage, content: [] } };
+
+async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initiallyInFlight, stream, dropZone }: {
+	kind?: "teach" | "practice";
+	initiallyInFlight?: boolean;
+	/** The running turn's stream body (initiallyInFlight). */
+	stream?: ReadableStream<Uint8Array>;
+	/** Inside the app's file drop zone, as AppShell renders a lesson. */
+	dropZone?: boolean;
+} = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 	const savedRect = Object.getOwnPropertyDescriptor(globalThis, "DOMRect");
@@ -94,7 +108,9 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { ki
 	trackStops = 0;
 	microphoneAsked = new Promise((resolve) => { markAsked = resolve; });
 	const requests: { url: string; method: string }[] = [];
-	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} />, {
+	const filePaths = new Map<File, string>();
+	const chat = <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initiallyInFlight={initiallyInFlight} />;
+	const fixture = await mountPluginChrome({ activate() {} }, dropZone ? <FilePathDropZone>{chat}</FilePathDropZone> : chat, {
 		pathname: "/chat/one",
 		prepareDom(dom) {
 			const prototype = dom.window.HTMLElement.prototype;
@@ -104,7 +120,7 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { ki
 			const values = new Map<string, string>();
 			Object.defineProperty(dom.window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
 			Object.defineProperty(dom.window, "localStorage", { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } });
-			Object.defineProperty(dom.window, "lh", { configurable: true, value: { split: bridge } });
+			Object.defineProperty(dom.window, "lh", { configurable: true, value: { split: bridge, getPathForFile: (file: File) => filePaths.get(file) ?? "" } });
 			Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
 			// The dock's fold/reveal morphs: an already-finished animation.
 			Object.defineProperty(prototype, "animate", { configurable: true, value: () => ({ playState: "finished", currentTime: null, effect: null, finished: Promise.resolve(), cancel() {}, finish() {} }) });
@@ -123,6 +139,7 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { ki
 			if (url === "/api/chats/one") return Response.json({ id: "one", messages });
 			if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
 			if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
+			if (url === "/api/chats/one/stream" && stream) return new Response(stream);
 			assert.fail(`Unexpected fixture request: ${url}`);
 		},
 	}).catch((error: unknown) => { restoreGlobals(); throw error; });
@@ -144,6 +161,20 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { ki
 		async message(message: SplitMessage) {
 			assert.ok(deliver, "the store relays the bridge's messages");
 			await act(async () => { deliver!(message); });
+		},
+		composerValue: () => { const field = fixture.document.querySelector<HTMLElement>('[data-testid="composer"] [data-file-path-input]'); return field ? readPathInput(field) : null; },
+		composerLabels: () => Array.from(fixture.document.querySelectorAll<HTMLElement>('[data-testid="composer"] button[aria-label]'), (button) => button.getAttribute("aria-label")!),
+		/** Drop local files (name and backing path) on the lesson, as the OS does. */
+		async drop(files: Array<[name: string, path: string]>) {
+			const list = files.map(([name, path]) => { const file = new File(["synthetic"], name); filePaths.set(file, path); return file; });
+			const dataTransfer = {
+				types: ["Files"], dropEffect: "none",
+				files: Object.assign([...list], { item: (index: number) => list[index] ?? null }),
+				items: list.map((file) => ({ kind: "file", type: "", getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false, isFile: true }) })),
+			};
+			const target = fixture.document.querySelector("[data-session-surface]");
+			assert.ok(target, "the lesson is inside the drop zone");
+			await act(async () => { target.dispatchEvent(Object.assign(new window.Event("drop", { bubbles: true, cancelable: true }), { dataTransfer })); });
 		},
 		sideButtons: () => Array.from(fixture.document.querySelectorAll<HTMLElement>('[data-testid="side-conversation-button"]')),
 		posts: () => requests.filter((request) => request.method === "POST").map((request) => request.url),
@@ -262,6 +293,21 @@ describe("conversation window while split", () => {
 	});
 });
 
+describe("conversation window: file drops go to the dock window", () => {
+	it("one insert-path per dropped file, and nothing lands in the hidden dock", async () => {
+		const chat = await mountChat("conversation", lesson, { dropZone: true });
+		try {
+			sent.length = 0;
+			await chat.drop([["notes.pdf", "/Users/me/notes.pdf"], ["slides.pdf", "/Users/me/course slides.pdf"]]);
+			assert.deepEqual(sent, [
+				{ type: "insert-path", chatId: "one", path: "/Users/me/notes.pdf" },
+				{ type: "insert-path", chatId: "one", path: "/Users/me/course slides.pdf" },
+			]);
+			assert.equal(chat.composerValue(), "");
+		} finally { await chat.close(); }
+	});
+});
+
 // A passage the learner clicked in the dock window ("Show in the lesson", a
 // citation chip): shown here, the dock window only asks.
 describe("conversation window: show-passage from the dock window", () => {
@@ -325,6 +371,45 @@ describe("conversation window: show-passage from the dock window", () => {
 });
 
 describe("unsplit window", () => {
+	it("a dropped file goes into this window's message box and nothing is sent", async () => {
+		const chat = await mountChat("none", lesson, { dropZone: true });
+		try {
+			sent.length = 0;
+			await chat.drop([["notes.pdf", "/Users/me/notes.pdf"]]);
+			assert.deepEqual(sent, []);
+			assert.equal(chat.composerValue(), quoteFilePath("/Users/me/notes.pdf"));
+		} finally { await chat.close(); }
+	});
+
+	it("chips in the message box keep their edit controls", async () => {
+		const chat = await mountChat("none", lesson);
+		try {
+			const field = chat.field("composer");
+			assert.ok(field, "the composer's field");
+			for (const link of [
+				serializeCitation({ version: 1, chatId: "one", messageId: "lesson", text: "roots", start: 26, end: 31, prefix: "passage about ", suffix: "." }),
+				serializePlanNodeComment({ version: 1, kind: "plan-node", chatId: "one", messageId: "lesson", nodeId: "roots", title: "Roots" }),
+			]) await act(async () => { field.dispatchEvent(new window.CustomEvent(INSERT_CITATION_EVENT, { detail: { link } })); });
+			const labels = chat.composerLabels();
+			assert.ok(labels.includes("Add comment to citation"), "the citation chip's pencil");
+			assert.ok(labels.includes("Add comment to plan node"), "the plan-step chip's pencil");
+			assert.ok(labels.some((label) => label.startsWith("Edit comment on plan node Roots")), "the plan-step chip edits");
+		} finally { await chat.close(); }
+	});
+
+	it("a streaming reply shows no extra status line here", async () => {
+		const encoder = new TextEncoder();
+		let controller!: ReadableStreamDefaultController<Uint8Array>;
+		const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+		const chat = await mountChat("none", lesson, { initiallyInFlight: true, stream });
+		try {
+			controller.enqueue(encoder.encode(`data: ${JSON.stringify(messageStart)}\n\n`));
+			await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+			assert.equal(chat.document.body.textContent?.includes("THINKING…"), false, "the stream has begun");
+			assert.equal(chat.document.body.textContent?.includes("Tutor is replying…"), false);
+		} finally { await chat.close(); }
+	});
+
 	it("shows the plan diagram beside a pending question", async () => {
 		// The dock window leaves it out for this same record (chat-split-dock).
 		const chat = await mountChat("none", plannedQuestion);

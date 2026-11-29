@@ -53,6 +53,25 @@ describe("split store", () => {
 		assert.equal(store.role(), "conversation");
 	});
 
+	it("starts in the window's role at once when the bridge can read it synchronously", () => {
+		const fake = fakeBridge();
+		let asked = 0;
+		const store = createSplitStore({ bridge: { ...fake.bridge, roleSync: () => "conversation", role: () => { asked++; return fake.bridge.role(); } }, search: "" });
+		assert.equal(store.role(), "conversation", "no render ever sees the wrong role");
+		assert.equal(asked, 0, "the asynchronous read is not needed");
+		fake.pushRole("none");
+		assert.equal(store.role(), "none", "and it still follows the bridge");
+	});
+
+	it("falls back to the asynchronous read when the synchronous one fails", async () => {
+		const fake = fakeBridge();
+		const store = createSplitStore({ bridge: { ...fake.bridge, roleSync: () => { throw new Error("no main process"); } }, search: "" });
+		assert.equal(store.role(), "none");
+		fake.answerRole("conversation");
+		await new Promise((r) => setTimeout(r, 0));
+		assert.equal(store.role(), "conversation");
+	});
+
 	it("role follows the bridge", () => {
 		const fake = fakeBridge();
 		const store = createSplitStore({ bridge: fake.bridge, search: "" });
@@ -102,6 +121,11 @@ describe("splitLessonId", () => {
 		assert.equal(splitLessonId("/chat/chat_1"), "chat_1");
 		assert.equal(splitLessonId("/chat/chat_mv27rrra_feff23b6"), "chat_mv27rrra_feff23b6");
 		for (const p of ["/chat/new", "/", "/settings", "/plugins/motion/main", "/split"]) assert.equal(splitLessonId(p), null, p);
+	});
+	it("a malformed escape is no lesson, not a crash", () => {
+		assert.equal(splitLessonId("/chat/%E0%A4%A"), null);
+		assert.equal(splitLessonId("/chat/%"), null);
+		assert.equal(splitLessonId("/chat/chat%5F1"), "chat_1", "a well-formed escape still decodes");
 	});
 });
 

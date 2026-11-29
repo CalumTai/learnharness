@@ -9,7 +9,14 @@ export type SplitMessage =
 	| { type: "insert-link"; chatId: string; link: string }
 	/** Dock window to conversation window: show a cited passage (a serialized
 	 *  citation link) of lesson `chatId`, opening that lesson if needed. */
-	| { type: "show-passage"; chatId: string; link: string };
+	| { type: "show-passage"; chatId: string; link: string }
+	/** Conversation window to dock window: a file dropped on the conversation
+	 *  window, its path inserted as a local drop would insert it. */
+	| { type: "insert-path"; chatId: string; path: string }
+	/** Dock window to conversation window, once on load: which lesson to
+	 *  show (answered with "lesson"; a lesson message sent while the dock
+	 *  window was still loading is otherwise lost). */
+	| { type: "lesson-request" };
 
 export interface SplitStore {
 	role(): SplitRole;
@@ -28,7 +35,10 @@ const DOCK_QUERY = "lhWindow=1&lhSplit=dock";
 export function createSplitStore(env: { bridge?: SplitBridge; search: string }): SplitStore {
 	const { bridge } = env;
 	const isDock = new URLSearchParams(env.search).get("lhSplit") === "dock";
-	let role: SplitRole = isDock ? "dock" : bridge ? "none" : "unavailable";
+	// A window's role read synchronously when the bridge can: a reload during
+	// a split must not render the dock here before the asynchronous answer.
+	const known = !isDock && bridge ? readRoleSync(bridge) : undefined;
+	let role: SplitRole = isDock ? "dock" : bridge ? known ?? "none" : "unavailable";
 	const roleListeners = new Set<() => void>();
 	const messageListeners = new Set<(message: SplitMessage) => void>();
 	const setRole = (next: SplitRole) => {
@@ -42,7 +52,7 @@ export function createSplitStore(env: { bridge?: SplitBridge; search: string }):
 		if (!isDock) {
 			let pushed = false;
 			unsubscribes.push(bridge.onRole((next) => { pushed = true; setRole(next); }));
-			void bridge.role().then((next) => { if (!pushed) setRole(next); }, () => {});
+			if (!known) void bridge.role().then((next) => { if (!pushed) setRole(next); }, () => {});
 		}
 		unsubscribes.push(bridge.onMessage((message) => {
 			for (const listener of [...messageListeners]) listener(message);
@@ -66,6 +76,14 @@ export function createSplitStore(env: { bridge?: SplitBridge; search: string }):
 			messageListeners.clear();
 		},
 	};
+}
+
+const BRIDGE_ROLES: readonly SplitRole[] = ["none", "conversation", "dock"];
+function readRoleSync(bridge: SplitBridge): SplitRole | undefined {
+	try {
+		const role = bridge.roleSync?.();
+		return role && BRIDGE_ROLES.includes(role) ? role : undefined;
+	} catch { return undefined; }
 }
 
 let singleton: SplitStore | undefined;
@@ -103,7 +121,8 @@ export function sideOpenMessage(chatId: string, args: SideThreadOpenArgs): Split
 export function splitLessonId(pathname: string): string | null {
 	const match = /^\/chat\/([^/]+)\/?$/.exec(pathname);
 	if (!match?.[1] || match[1] === "new") return null;
-	return decodeURIComponent(match[1]);
+	// A malformed escape (/chat/%E0%A4%A) is no lesson, never a thrown URIError.
+	try { return decodeURIComponent(match[1]); } catch { return null; }
 }
 
 /** Where the dock window shows a lesson (or the empty page), keeping its window query. */

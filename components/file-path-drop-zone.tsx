@@ -5,8 +5,22 @@ import { FileSymlinkIcon, XIcon } from "lucide-react";
 import { directoryReferencePath, quoteFilePath } from "@/src/core";
 import { appendToPrimaryInput } from "@/components/dictation";
 import { INSERT_FILE_PATHS_EVENT } from "@/components/path-input";
+import { splitLessonId, splitStore } from "@/components/split-window";
 
 export const BROWSER_NOTICE = "Local file paths can only be attached in the desktop app. You can paste a full path instead.";
+
+/** Where dropped file paths go: the focused path field inside `within`
+ * (at its caret), else the primary input (the pending question's field, else
+ * the composer). False when no input takes them. The split screen's dock
+ * window runs this for paths dropped on the conversation window. */
+export function insertFilePaths(paths: readonly string[], within: Element | null): boolean {
+	const focused = document.activeElement?.closest<HTMLElement>("[data-file-path-input]");
+	if (focused && within?.contains(focused)) {
+		focused.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: [...paths] }));
+		return true;
+	}
+	return appendToPrimaryInput(paths.map(quoteFilePath).join(" "));
+}
 
 /** The content area only: the sidebar is deliberately outside this zone.
  * Existing files stay where they are; only quoted path strings enter drafts. */
@@ -89,10 +103,13 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 					setNotice("No local file paths were available. Drop existing files or folders from your computer.");
 					return;
 				}
-				const focused = document.activeElement?.closest<HTMLElement>("[data-file-path-input]");
-				if (focused && event.currentTarget.contains(focused)) {
-					focused.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
-				} else if (!appendToPrimaryInput(paths.map(quoteFilePath).join(" "))) {
+				// Split screen, conversation window on a lesson: the lesson's
+				// inputs are in the dock window, so the paths go there (one
+				// message each), never into this window's hidden dock.
+				const lesson = window.lh?.split && splitStore().role() === "conversation" ? splitLessonId(window.location.pathname) : null;
+				if (lesson) {
+					for (const path of paths) splitStore().send({ type: "insert-path", chatId: lesson, path });
+				} else if (!insertFilePaths(paths, event.currentTarget)) {
 					setNotice("Open a chat to attach file paths.");
 					return;
 				}

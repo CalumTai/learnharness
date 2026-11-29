@@ -142,6 +142,16 @@ test("relay forwards valid messages to the peer only", () => {
 	const toMain = notes.filter((n) => n.channel === "lh:split:message" && n.win === main);
 	assert.equal(toMain.length, 2);
 	assert.deepEqual(toMain[1]!.payload, showPassage);
+	// A dock window that finished loading asks which lesson to show.
+	controller.relay(dockWin, { type: "lesson-request" });
+	const asked = notes.filter((n) => n.channel === "lh:split:message" && n.win === main);
+	assert.equal(asked.length, 3);
+	assert.deepEqual(asked[2]!.payload, { type: "lesson-request" });
+	// A file dropped on the conversation window goes to the dock window.
+	const insertPath = { type: "insert-path", chatId: "chat_1", path: "/Users/me/notes.pdf" };
+	controller.relay(main, insertPath);
+	const toDock = notes.filter((n) => n.channel === "lh:split:message" && n.win === dockWin);
+	assert.deepEqual(toDock.at(-1)!.payload, insertPath);
 	const before = notes.length;
 	controller.relay(fakeWindow(), { type: "lesson", chatId: "chat_1" });
 	assert.equal(notes.length, before);
@@ -160,6 +170,21 @@ test("relay drops malformed and oversized messages", () => {
 		{ type: "lesson" },
 		{ type: "side-open", chatId: "bad id" },
 		{ type: "insert-link", chatId: "chat_1", link: "a".repeat(70000) },
+	]) controller.relay(main, message);
+	assert.equal(notes.length, before);
+});
+
+test("relay drops a malformed insert-path message", () => {
+	const { controller, notes, main } = setup();
+	controller.toggle(main, "chat_1");
+	const before = notes.length;
+	for (const message of [
+		{ type: "insert-path", chatId: "chat_1" },
+		{ type: "insert-path", chatId: "chat_1", path: "" },
+		{ type: "insert-path", chatId: "chat_1", path: 42 },
+		{ type: "insert-path", chatId: "../x", path: "/a.pdf" },
+		{ type: "insert-path", path: "/a.pdf" },
+		{ type: "insert-path", chatId: "chat_1", path: "/" + "a".repeat(70000) },
 	]) controller.relay(main, message);
 	assert.equal(notes.length, before);
 });
