@@ -112,9 +112,13 @@ export function activate(ctx) {
 		card.close();
 	}
 
+	// During a split the card belongs to the dock window only. Older apps have no splitRole.
+	const conversationSide = () => ctx.app.splitRole?.() === "conversation";
+	const stopSplit = ctx.app.onSplitChange?.(() => { if (conversationSide()) hide(); });
+
 	const stopEvents = ctx.onAppEvent(event => {
 		if (event.type === "turn-started") {
-			if (!settings.enabled || !onChat(event.chatId)) return;
+			if (!settings.enabled || conversationSide() || !onChat(event.chatId)) return;
 			hide();
 			activeChat = event.chatId;
 			// Leaving the lesson mid-turn closes the card.
@@ -139,7 +143,7 @@ export function activate(ctx) {
 
 	void ctx.call("settings").then(saved => { settings = saved; settingsHandle?.update({ rows: rows() }); }).catch(() => {});
 
-	const dispose = () => { stopEvents(); stopResync(); hide(); settingsHandle?.dispose?.(); settingsHandle = null; };
+	const dispose = () => { stopEvents(); stopResync(); stopSplit?.(); hide(); settingsHandle?.dispose?.(); settingsHandle = null; };
 	ctx.cleanup(dispose);
 	return dispose;
 }

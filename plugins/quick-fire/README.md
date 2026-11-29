@@ -18,6 +18,7 @@ Copy `plugins/quick-fire/dist` to `<data>/plugins/quick-fire/dist`, enable Quick
 - Mac only. There is no iPad page.
 - The card appears when a turn starts while its lesson is on screen. Opening a lesson mid-turn does not show it.
 - Maths in questions and choices is inline LaTeX, drawn by the app's own renderer. Wide formulas scroll inside the card.
+- During a split (Split Screen plugin) the card shows only in the second window.
 
 ## Tests
 
