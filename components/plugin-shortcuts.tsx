@@ -6,6 +6,7 @@ import { usePlugins } from "./plugins";
 import type { FrontendPlugin, PluginFrontendManager } from "./plugin-manager";
 import type { InteractionLayersController } from "./interaction-layers";
 import { findCurrentSurfaceBoundary } from "./plugin-surface-targets";
+import { splitStore } from "./split-window";
 
 export function pluginShortcutCandidates(plugins: readonly FrontendPlugin[]): PluginShortcutCandidate[] {
 	return plugins.flatMap(plugin => !plugin.info.enabled || plugin.phase !== "active" ? [] : (plugin.shortcuts ?? []).flatMap(({ actionId, shortcut }) => {
@@ -45,6 +46,14 @@ export function pluginShortcutScopeLabel(candidate: PluginShortcutCandidate): st
 	return scope === "app" ? "App-wide" : [...(scope.sessions ?? []).map(kind => kind === "teaching" ? "Teaching" : "Practice"), ...(scope.views?.length ? [`Views: ${scope.views.join(", ")}`] : [])].join(" · ");
 }
 
+/** The split's conversation window (owner decision 21, the rule of decision 19's
+ *  hidden top-bar buttons): a plugin with a registered submission interceptor
+ *  feeds an answer that is sent from the dock window, so its action shortcuts
+ *  act there, not here. The role is read only for such a plugin. */
+function heldForDockWindow(manager: PluginFrontendManager, pluginId: string): boolean {
+	return manager.hasSubmissionInterceptor(pluginId) && splitStore().role() === "conversation";
+}
+
 /** Window-bubble fallback only; never an independent low-level plugin listener. */
 export function dispatchPluginActionShortcut(event: KeyboardEvent, manager: PluginFrontendManager | null, controller: InteractionLayersController | null): boolean {
 	if (!manager || !controller || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.getModifierState?.("AltGraph")) return false;
@@ -61,6 +70,7 @@ export function dispatchPluginActionShortcut(event: KeyboardEvent, manager: Plug
 	if (!page) return false;
 	const eligible = rows.filter(row => {
 		if (!pluginShortcutMatches(row, page)) return false;
+		if (heldForDockWindow(manager, row.pluginId)) return false;
 		if (!foreground) return true;
 		const root = foreground.rootRef.current;
 		return foreground.kind === "view" && root?.getAttribute("data-plugin-shortcut-owner") === row.pluginId &&

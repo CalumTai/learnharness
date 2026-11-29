@@ -3,6 +3,8 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Chat } from "../components/chat.tsx";
+import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
+import { useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
 import { INSERT_CITATION_EVENT, type InsertCitationDetail } from "../components/path-input.tsx";
 import { findCurrentSurfaceBoundary } from "../components/plugin-surface-targets.ts";
 import { splitStore, type SplitMessage } from "../components/split-window.ts";
@@ -91,7 +93,7 @@ const teachCheck: LhMessage[] = [
 	], "toolUse"),
 ];
 
-async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate, kind, pageRole = true, stream, plugin = { activate() {} } }: {
+async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate, kind, pageRole = true, stream, plugin = { activate() {} }, shortcuts = false }: {
 	initialError?: string; initiallyInFlight?: boolean; hydrate?: boolean; kind?: "teach" | "practice";
 	/** The running turn's stream (initiallyInFlight); otherwise it never answers. */
 	stream?: ReturnType<typeof turnStream>;
@@ -99,6 +101,8 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 	pageRole?: boolean;
 	/** The installed plugin (id "fixture"). */
 	plugin?: PluginFrontendModule;
+	/** With the app's keyboard dispatcher (KeyboardShortcuts), as AppShell mounts it. */
+	shortcuts?: boolean;
 } = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	const savedRect = Object.getOwnPropertyDescriptor(globalThis, "DOMRect");
@@ -108,7 +112,10 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 	};
 	Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
 	Object.defineProperty(globalThis, "DOMRect", { configurable: true, value: class { constructor(public x = 0, public y = 0, public width = 0, public height = 0) {} get left() { return this.x; } get top() { return this.y; } get right() { return this.x + this.width; } get bottom() { return this.y + this.height; } } });
-	const fixture = await mountPluginChrome(plugin, <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initialError={initialError} initiallyInFlight={initiallyInFlight} initialSplitRole={pageRole ? "dock" : undefined} />, {
+	let controller: InteractionLayersController | undefined;
+	function Keyboard() { controller = useInteractionLayers(); return <KeyboardShortcuts />; }
+	const dockView = <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initialError={initialError} initiallyInFlight={initiallyInFlight} initialSplitRole={pageRole ? "dock" : undefined} />;
+	const fixture = await mountPluginChrome(plugin, shortcuts ? <><Keyboard />{dockView}</> : dockView, {
 		pathname: "/chat/one",
 		hydrate,
 		prepareDom(dom) {
@@ -154,6 +161,16 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 		async message(message: SplitMessage) {
 			assert.ok(deliver, "the store relays the bridge's messages");
 			await act(async () => { deliver!(message); });
+		},
+		/** A mod+shift chord on the page, as a key press reaches the keyboard dispatcher. */
+		async chord(letter: string) {
+			assert.ok(controller, "mounted with shortcuts");
+			await act(async () => {
+				const key = new window.Event("keydown", { bubbles: true, cancelable: true });
+				Object.assign(key, { key: letter, code: `Key${letter.toUpperCase()}`, metaKey: true, shiftKey: true });
+				controller!.captureKeyDown(key as KeyboardEvent);
+				fixture.document.body.dispatchEvent(key);
+			});
 		},
 		async close() {
 			await fixture.close();
@@ -284,6 +301,27 @@ describe("dock window: plugin top-bar buttons (decision 19)", () => {
 			assert.equal(context.surfaceTarget, boundary.target, "the surface target is this window's own");
 			assert.equal(context.view.sessionId, "one");
 			assert.equal(context.view.input.type, "text", "the view reads this window's dock (the message box)");
+		} finally { await chat.close(); }
+	});
+});
+
+describe("dock window: plugin action shortcuts (decision 21)", () => {
+	it("an interceptor plugin's shortcut runs here with this window's session view", async () => {
+		const runs: PluginActionContext[] = [];
+		const chat = await mountDock(lesson, { shortcuts: true, plugin: { activate(ctx) {
+			ctx.registerAction({ id: "draw", name: "Draw", shortcut: { scope: { sessions: ["teaching"] }, defaultBinding: "mod+shift+d" }, run(context) { runs.push(context); } });
+			ctx.registerSubmissionInterceptor({ id: "drawing", intercept() {} });
+		} } });
+		try {
+			await chat.chord("d");
+			assert.equal(runs.length, 1);
+			const context = runs[0]!;
+			assert.equal(context.placement, "keyboard");
+			assert.equal(context.surface, "session");
+			if (context.surface !== "session") return;
+			assert.equal(context.sessionId, "one");
+			assert.equal(context.surfaceTarget, findCurrentSurfaceBoundary(chat.document as unknown as Document)?.target, "this window's session view");
+			assert.equal(context.view.input.type, "text");
 		} finally { await chat.close(); }
 	});
 });

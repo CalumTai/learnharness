@@ -3,6 +3,8 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Chat } from "../components/chat.tsx";
+import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
+import { useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
 import { isDictationActive } from "../components/dictation-state.ts";
 import { citationSourceHref } from "../components/citation-source.ts";
 import { sideOpenMessage, splitStore, type SplitMessage } from "../components/split-window.ts";
@@ -13,7 +15,7 @@ import { serializeCitation, serializePlanNodeComment } from "../src/core/citatio
 import { quoteFilePath } from "../src/core/file-paths.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
-import type { PluginFrontendModule } from "../src/core/plugins.ts";
+import type { PluginActionContext, PluginFrontendModule } from "../src/core/plugins.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 import { plannedQuestion } from "./helpers/split-fixtures.ts";
 
@@ -84,7 +86,7 @@ const fakeMicrophone = {
 // The turn's first applied event: an assistant message starts streaming.
 const messageStart = { type: "message_start", message: { role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture", timestamp: 2, stopReason: "stop", usage, content: [] } };
 
-async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initiallyInFlight, stream, dropZone, plugin = { activate() {} }, plugins }: {
+async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initiallyInFlight, stream, dropZone, plugin = { activate() {} }, plugins, shortcuts = false }: {
 	kind?: "teach" | "practice";
 	initiallyInFlight?: boolean;
 	/** The running turn's stream body (initiallyInFlight). */
@@ -94,6 +96,8 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initia
 	/** The installed plugin (id "fixture"), and more by id. */
 	plugin?: PluginFrontendModule;
 	plugins?: Record<string, PluginFrontendModule>;
+	/** With the app's keyboard dispatcher (KeyboardShortcuts), as AppShell mounts it. */
+	shortcuts?: boolean;
 } = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -113,7 +117,10 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initia
 	microphoneAsked = new Promise((resolve) => { markAsked = resolve; });
 	const requests: { url: string; method: string }[] = [];
 	const filePaths = new Map<File, string>();
-	const chat = <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initiallyInFlight={initiallyInFlight} />;
+	let controller: InteractionLayersController | undefined;
+	function Keyboard() { controller = useInteractionLayers(); return <KeyboardShortcuts />; }
+	const lessonView = <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initiallyInFlight={initiallyInFlight} />;
+	const chat = shortcuts ? <><Keyboard />{lessonView}</> : lessonView;
 	const fixture = await mountPluginChrome(plugin, dropZone ? <FilePathDropZone>{chat}</FilePathDropZone> : chat, {
 		pathname: "/chat/one",
 		plugins,
@@ -186,6 +193,16 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind, initia
 		async shortcut(action: Parameters<typeof kbdEventForAction>[0] | "abort-turn" | "cycle-fields") {
 			const name = action === "abort-turn" || action === "cycle-fields" ? `lh:kbd-${action}` : kbdEventForAction(action);
 			await act(async () => { window.dispatchEvent(new window.CustomEvent(name)); });
+		},
+		/** A mod+shift chord on the page, as a key press reaches the keyboard dispatcher. */
+		async chord(letter: string) {
+			assert.ok(controller, "mounted with shortcuts");
+			await act(async () => {
+				const key = new window.Event("keydown", { bubbles: true, cancelable: true });
+				Object.assign(key, { key: letter, code: `Key${letter.toUpperCase()}`, metaKey: true, shiftKey: true });
+				controller!.captureKeyDown(key as KeyboardEvent);
+				fixture.document.body.dispatchEvent(key);
+			});
 		},
 		async enterOnBody() {
 			await act(async () => {
@@ -329,6 +346,39 @@ describe("conversation window: plugin top-bar buttons", () => {
 			await chat.resize(2400);
 			assert.equal(shown(chat, "fixture/draw"), true);
 			assert.equal(shown(chat, "plain/end"), true);
+		} finally { await chat.close(); }
+	});
+});
+
+// Decision 21: the same rule for the keyboard. While split, a plugin that
+// feeds an answer keeps its action shortcuts in the dock window.
+describe("conversation window: plugin action shortcuts", () => {
+	const runs: string[] = [];
+	const shortcut = (id: string, letter: string, feedsAnswers: boolean): PluginFrontendModule => ({ activate(ctx) {
+		ctx.registerAction({ id, name: id, shortcut: { scope: { sessions: ["teaching"] }, defaultBinding: `mod+shift+${letter}` }, run(context: PluginActionContext) {
+			if (context.surface === "session") runs.push(`${id}:${context.placement}:${context.sessionId}`);
+		} });
+		if (feedsAnswers) ctx.registerSubmissionInterceptor({ id: "drawing", intercept() {} });
+	} });
+	const plugins = { plugin: shortcut("draw", "d", true), plugins: { plain: shortcut("plain", "l", false) }, shortcuts: true };
+
+	it("an interceptor plugin's shortcut does nothing, another plugin's runs (conversation)", async () => {
+		const chat = await mountChat("conversation", lesson, plugins);
+		try {
+			runs.length = 0;
+			await chat.chord("d");
+			await chat.chord("l");
+			assert.deepEqual(runs, ["plain:keyboard:one"]);
+		} finally { await chat.close(); }
+	});
+
+	it("both run unsplit (none)", async () => {
+		const chat = await mountChat("none", lesson, plugins);
+		try {
+			runs.length = 0;
+			await chat.chord("d");
+			await chat.chord("l");
+			assert.deepEqual(runs, ["draw:keyboard:one", "plain:keyboard:one"]);
 		} finally { await chat.close(); }
 	});
 });
