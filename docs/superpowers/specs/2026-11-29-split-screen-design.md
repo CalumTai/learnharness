@@ -68,6 +68,12 @@ can sit on another monitor.
     citation chip scroll the conversation window to the passage and
     highlight it, switching lesson first when the citation is from another
     lesson.
+16. **Turn status lasts the whole turn in the second window:** "Thinking…"
+    until the reply starts, then a quiet "Tutor is replying…" line until
+    the turn settles.
+17. **A file dropped on the conversation window while split goes to the
+    second window's message box.**
+18. **Citation and plan-step chips in the second window show no pencil.**
 14. **The margin plan diagram is hidden in both windows while split.** The
     top-bar plan chip still opens the full plan.
 
