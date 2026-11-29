@@ -43,7 +43,9 @@ function validMessage(message) {
 	}
 }
 
-function createSplitController({ origin, createWindow, notify }) {
+// watchFailure(win, onFailure): the caller reports a dock window whose renderer is gone
+// or whose main-frame load failed (main.cjs hooks webContents); optional.
+function createSplitController({ origin, createWindow, notify, watchFailure }) {
 	let split = null; // { conversation, dock } | null
 	const hooked = new WeakSet(); // windows that already carry the one persistent "closed" listener
 
@@ -88,6 +90,11 @@ function createSplitController({ origin, createWindow, notify }) {
 			const state = { conversation: sender, dock };
 			split = state;
 			dock.once("closed", () => {
+				if (split === state) end();
+			});
+			// A crashed or failed dock window ends the split as closing it does, so the
+			// conversation window gets its dock back. A late report from an older dock does nothing.
+			watchFailure?.(dock, () => {
 				if (split === state) end();
 			});
 			hookConversation(sender);

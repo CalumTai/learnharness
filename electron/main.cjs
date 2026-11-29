@@ -898,6 +898,14 @@ async function main() {
 		origin: new URL(url).origin,
 		createWindow,
 		notify: (win, channel, payload) => { if (!win.isDestroyed()) win.webContents.send(channel, payload); },
+		// A dock window whose renderer is gone, or whose page failed to load, ends the
+		// split like closing it. ERR_ABORTED (-3) is a load that was superseded, not a failure.
+		watchFailure: (win, onFailure) => {
+			win.webContents.on("render-process-gone", () => onFailure());
+			win.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
+				if (isMainFrame && errorCode !== -3) onFailure();
+			});
+		},
 	});
 	const trustedSplitSender = event => trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) && trustedSender(event, new URL(url).origin, BrowserWindow);
 	ipcMain.handle("lh:split:role", event => {

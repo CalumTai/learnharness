@@ -29,9 +29,11 @@ function fakeWindow() {
 	return win;
 }
 
-function setup() {
+function setup(options: { eligible?: (win: ReturnType<typeof fakeWindow>) => boolean } = {}) {
 	const created: Array<{ url: string; win: ReturnType<typeof fakeWindow> }> = [];
 	const notes: Array<{ win: unknown; channel: string; payload: unknown }> = [];
+	// The dock windows whose renderer failure main.cjs watches, with the report it was given.
+	const watched: Array<{ win: unknown; fail: () => void }> = [];
 	const controller = createSplitController({
 		origin,
 		createWindow: (url: string) => {
@@ -40,8 +42,10 @@ function setup() {
 			return win;
 		},
 		notify: (win: unknown, channel: string, payload: unknown) => notes.push({ win, channel, payload }),
+		watchFailure: (win: unknown, fail: () => void) => { watched.push({ win, fail }); },
+		...options,
 	});
-	return { controller, created, notes, main: fakeWindow() };
+	return { controller, created, notes, watched, main: fakeWindow() };
 }
 
 const changed = (notes: ReturnType<typeof setup>["notes"], win: unknown) =>
@@ -82,6 +86,34 @@ test("closing the dock window ends the split", () => {
 	created[0]!.win.close();
 	assert.equal(controller.roleOf(main), "none");
 	assert.deepEqual(changed(notes, main), ["conversation", "none"]);
+});
+
+test("a dock window whose renderer is gone or whose page failed to load ends the split", () => {
+	const { controller, created, notes, watched, main } = setup();
+	controller.toggle(main, "chat_1");
+	const dock = created[0]!.win;
+	assert.equal(watched.length, 1, "the dock window is watched");
+	assert.equal(watched[0]!.win, dock);
+	watched[0]!.fail();
+	assert(dock.isDestroyed(), "the dock window is closed");
+	assert.equal(controller.roleOf(main), "none");
+	assert.equal(controller.roleOf(dock), "none");
+	assert.deepEqual(changed(notes, main), ["conversation", "none"], "the conversation window is told once");
+});
+
+test("a dock failure reported after the split ended does nothing", () => {
+	const { controller, created, notes, watched, main } = setup();
+	controller.toggle(main, "chat_1");
+	controller.toggle(main, "chat_1");
+	const before = notes.length;
+	watched[0]!.fail();
+	assert.equal(notes.length, before);
+	// Nor does an old dock's late report end a newer split.
+	controller.toggle(main, "chat_1");
+	watched[0]!.fail();
+	assert.equal(controller.roleOf(main), "conversation");
+	assert(!created[1]!.win.isDestroyed());
+	assert.equal(notes.length, before + 1);
 });
 
 test("closing the conversation window closes the dock", () => {
