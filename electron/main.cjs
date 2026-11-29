@@ -29,6 +29,7 @@ const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
 const { createSplitController } = require("./split-window.cjs");
+const { isMainWindowUrl } = require("./app-windows.cjs");
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
 const { desktopAPIHeaders } = require("./desktop-api.cjs");
@@ -906,6 +907,8 @@ async function main() {
 				if (isMainFrame && errorCode !== -3) onFailure();
 			});
 		},
+		// Only a main window starts a split: a plugin window or the dock window (URL with lhWindow) never does.
+		eligible: win => isMainWindowUrl(win.webContents.getURL()),
 	});
 	const trustedSplitSender = event => trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) && trustedSender(event, new URL(url).origin, BrowserWindow);
 	ipcMain.handle("lh:split:role", event => {

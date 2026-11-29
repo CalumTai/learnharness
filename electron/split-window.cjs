@@ -45,7 +45,8 @@ function validMessage(message) {
 
 // watchFailure(win, onFailure): the caller reports a dock window whose renderer is gone
 // or whose main-frame load failed (main.cjs hooks webContents); optional.
-function createSplitController({ origin, createWindow, notify, watchFailure }) {
+// eligible(win): whether a window may start a split (main.cjs: only a main window); optional.
+function createSplitController({ origin, createWindow, notify, watchFailure, eligible }) {
 	let split = null; // { conversation, dock } | null
 	const hooked = new WeakSet(); // windows that already carry the one persistent "closed" listener
 
@@ -84,7 +85,7 @@ function createSplitController({ origin, createWindow, notify, watchFailure }) {
 
 	function toggle(sender, chatId) {
 		if (!split) {
-			if (!sender || sender.isDestroyed()) return;
+			if (!sender || sender.isDestroyed() || (eligible && !eligible(sender))) return;
 			const dock = createWindow(dockUrl(chatId));
 			dock.setSize(...DOCK_SIZE);
 			const state = { conversation: sender, dock };

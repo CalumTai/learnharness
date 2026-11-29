@@ -137,6 +137,19 @@ test("toggle from the dock window is ignored", () => {
 	assert.equal(controller.roleOf(created[0]!.win), "dock");
 });
 
+test("only an eligible window starts a split", () => {
+	// main.cjs: a window whose URL carries lhWindow (a plugin window, the dock window) is not.
+	const pluginWindow = fakeWindow();
+	const { controller, created, notes, main } = setup({ eligible: (win) => win !== pluginWindow });
+	controller.toggle(pluginWindow, "chat_1");
+	assert.equal(created.length, 0);
+	assert.equal(notes.length, 0);
+	assert.equal(controller.roleOf(pluginWindow), "none");
+	controller.toggle(main, "chat_1");
+	assert.equal(created.length, 1);
+	assert.equal(controller.roleOf(main), "conversation");
+});
+
 test("toggle from a third window while split is ignored", () => {
 	const { controller, created, main } = setup();
 	const third = fakeWindow();
