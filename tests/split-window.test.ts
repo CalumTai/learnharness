@@ -136,6 +136,12 @@ test("relay forwards valid messages to the peer only", () => {
 	// dock -> conversation also works, third window is dropped
 	controller.relay(dockWin, { type: "lesson", chatId: "chat_2" });
 	assert.equal(notes.filter((n) => n.channel === "lh:split:message" && n.win === main).length, 1);
+	// A passage link clicked in the dock window is shown in the conversation window.
+	const showPassage = { type: "show-passage", chatId: "chat_1", link: "[roots](lh-cite://chat_1/m1?text=roots)" };
+	controller.relay(dockWin, showPassage);
+	const toMain = notes.filter((n) => n.channel === "lh:split:message" && n.win === main);
+	assert.equal(toMain.length, 2);
+	assert.deepEqual(toMain[1]!.payload, showPassage);
 	const before = notes.length;
 	controller.relay(fakeWindow(), { type: "lesson", chatId: "chat_1" });
 	assert.equal(notes.length, before);
@@ -155,6 +161,21 @@ test("relay drops malformed and oversized messages", () => {
 		{ type: "side-open", chatId: "bad id" },
 		{ type: "insert-link", chatId: "chat_1", link: "a".repeat(70000) },
 	]) controller.relay(main, message);
+	assert.equal(notes.length, before);
+});
+
+test("relay drops a malformed show-passage message", () => {
+	const { controller, created, notes, main } = setup();
+	controller.toggle(main, "chat_1");
+	const dockWin = created[0]!.win;
+	const before = notes.length;
+	for (const message of [
+		{ type: "show-passage", chatId: "chat_1" },
+		{ type: "show-passage", chatId: "chat_1", link: 42 },
+		{ type: "show-passage", chatId: "../x", link: "[a](lh-cite://x)" },
+		{ type: "show-passage", link: "[a](lh-cite://x)" },
+		{ type: "show-passage", chatId: "chat_1", link: "a".repeat(70000) },
+	]) controller.relay(dockWin, message);
 	assert.equal(notes.length, before);
 });
 

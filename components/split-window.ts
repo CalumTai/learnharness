@@ -6,7 +6,10 @@ export type SplitRole = "unavailable" | "none" | "conversation" | "dock";
 export type SplitMessage =
 	| { type: "lesson"; chatId: string | null }
 	| { type: "side-open"; chatId: string; sourceMessageId?: string; questionCallId?: string; passage?: SidePassage }
-	| { type: "insert-link"; chatId: string; link: string };
+	| { type: "insert-link"; chatId: string; link: string }
+	/** Dock window to conversation window: show a cited passage (a serialized
+	 *  citation link) of lesson `chatId`, opening that lesson if needed. */
+	| { type: "show-passage"; chatId: string; link: string };
 
 export interface SplitStore {
 	role(): SplitRole;

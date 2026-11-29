@@ -32,6 +32,8 @@ function validMessage(message) {
 			);
 		case "insert-link":
 			return validChatId(message.chatId) && typeof message.link === "string";
+		case "show-passage":
+			return validChatId(message.chatId) && typeof message.link === "string";
 		default:
 			return false;
 	}

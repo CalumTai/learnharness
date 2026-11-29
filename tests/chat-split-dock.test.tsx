@@ -15,13 +15,15 @@ type Bridge = NonNullable<NonNullable<Window["lh"]>["split"]>;
 
 // The window's split store is a singleton created on first use. A dock
 // window's role is its URL (lhSplit=dock), so the fixture location carries
-// it before the store exists; the fake bridge only relays messages, the way
-// the main process forwards them from the conversation window.
+// it before the store exists, and Chat gets the page's reading of the same
+// query (initialSplitRole). The fake bridge relays messages, the way the
+// main process forwards them between the windows.
 let deliver: ((message: SplitMessage) => void) | undefined;
+const sent: SplitMessage[] = [];
 const bridge: Bridge = {
 	role: () => new Promise(() => {}),
 	toggle() {},
-	send() {},
+	send: (message) => { sent.push(message); },
 	onRole: () => () => {},
 	onMessage: (listener) => { deliver = listener; return () => { deliver = undefined; }; },
 };
@@ -53,6 +55,13 @@ const probing: LhMessage[] = [assistant("probe", [
 	{ type: "text", text: "A synthetic passage about roots." },
 	{ type: "toolCall", id: "pq", name: "probe", arguments: quizArguments },
 ], "toolUse")];
+// A practice session with a problem in progress (posed, not concluded).
+const practicing: LhMessage[] = [
+	assistant("pose", [{ type: "text", text: "Try this one." }, { type: "toolCall", id: "p1", name: "problem", arguments: { statement: "Factor x^2 - 1" } }], "toolUse"),
+	toolResult("p1", "problem"),
+];
+// The cited words "roots" of the lesson's passage.
+const rootsCitation = (chatId: string) => ({ version: 1 as const, chatId, messageId: "lesson", text: "roots", start: 26, end: 31, prefix: "passage about ", suffix: "." });
 // A teach-phase check: probe concluded, then a nodeId-tagged check quiz,
 // which waits behind its reveal with the reading-thinking field.
 const teachCheck: LhMessage[] = [
@@ -64,7 +73,11 @@ const teachCheck: LhMessage[] = [
 	], "toolUse"),
 ];
 
-async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate }: { initialError?: string; initiallyInFlight?: boolean; hydrate?: boolean } = {}) {
+async function mountDock(messages: LhMessage[], { initialError, initiallyInFlight, hydrate, kind, pageRole = true }: {
+	initialError?: string; initiallyInFlight?: boolean; hydrate?: boolean; kind?: "teach" | "practice";
+	/** As app/chat/[id]/page.tsx passes it for ?lhSplit=dock. */
+	pageRole?: boolean;
+} = {}) {
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	const savedRect = Object.getOwnPropertyDescriptor(globalThis, "DOMRect");
 	const restoreGlobals = () => {
@@ -73,7 +86,7 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 	};
 	Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
 	Object.defineProperty(globalThis, "DOMRect", { configurable: true, value: class { constructor(public x = 0, public y = 0, public width = 0, public height = 0) {} get left() { return this.x; } get top() { return this.y; } get right() { return this.x + this.width; } get bottom() { return this.y + this.height; } } });
-	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Split lesson" initialMessages={messages} initialError={initialError} initiallyInFlight={initiallyInFlight} />, {
+	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Split lesson" kind={kind} initialMessages={messages} initialError={initialError} initiallyInFlight={initiallyInFlight} initialSplitRole={pageRole ? "dock" : undefined} />, {
 		pathname: "/chat/one",
 		hydrate,
 		prepareDom(dom) {
@@ -110,6 +123,9 @@ async function mountDock(messages: LhMessage[], { initialError, initiallyInFligh
 		// Booleans, not elements: a failing assertion must not inspect a linkedom node.
 		has: (testid: string) => fixture.document.querySelector(`[data-testid="${testid}"]`) !== null,
 		text: () => fixture.document.body.textContent ?? "",
+		/** The --dock-max-h the dock's block sets: "none" uncaps the question / practice area. */
+		dockMaxHeight: () => /--dock-max-h:\s*([^;]+)/.exec(fixture.document.querySelector('[data-dock-layout="fill"] > div')?.getAttribute("style") ?? "")?.[1]?.trim(),
+		href: () => window.location.href,
 		async message(message: SplitMessage) {
 			assert.ok(deliver, "the store relays the bridge's messages");
 			await act(async () => { deliver!(message); });
@@ -150,6 +166,24 @@ describe("dock window layout", () => {
 			assert.equal(root.querySelector("[data-dock-width]"), null, "no adapted width");
 			const inlineMaxWidth = [root, ...root.querySelectorAll<HTMLElement>("[style]")].some((element) => /max-width/.test(element.getAttribute("style") ?? ""));
 			assert.equal(inlineMaxWidth, false, "no inline max-width");
+		} finally { await chat.close(); }
+	});
+
+	it("the question area takes its natural height: no window-height cap", async () => {
+		const chat = await mountDock(probing);
+		try {
+			const area = chat.document.querySelector<HTMLElement>('[data-testid="question-dock"] [data-dock-scroll-area]');
+			assert.ok(area?.className.includes("var(--dock-max-h,55dvh)"), "the area reads the dock's height variable");
+			assert.equal(chat.dockMaxHeight(), "none", "which the fill layout sets to none");
+		} finally { await chat.close(); }
+	});
+
+	it("the practice problem area takes its natural height: no window-height cap", async () => {
+		const chat = await mountDock(practicing, { kind: "practice" });
+		try {
+			const area = chat.document.querySelector<HTMLElement>('[data-testid="practice-dock"] [data-dock-scroll-area]');
+			assert.ok(area?.className.includes("var(--dock-max-h,40vh)"), "the area reads the dock's height variable");
+			assert.equal(chat.dockMaxHeight(), "none", "which the fill layout sets to none");
 		} finally { await chat.close(); }
 	});
 
@@ -227,6 +261,38 @@ describe("dock window: forwarded requests", () => {
 		} finally { await chat.close(); }
 	});
 
+	it("Show in the lesson on a side passage asks the conversation window, once, and stays here", async () => {
+		const chat = await mountDock(lesson);
+		try {
+			const { start, end, prefix, suffix } = rootsCitation("one");
+			await chat.message({ type: "side-open", chatId: "one", sourceMessageId: "lesson", passage: { text: "roots", sourceMessageId: "lesson", selector: { start, end, prefix, suffix } } });
+			const link = chat.document.querySelector<HTMLElement>('[data-testid="side-passage-link"]');
+			assert.ok(link, "the pending passage links to its source");
+			const href = chat.href();
+			sent.length = 0;
+			await chat.click(link);
+			assert.deepEqual(sent, [{ type: "show-passage", chatId: "one", link: serializeCitation(rootsCitation("one")) }]);
+			assert.deepEqual(chat.navigations, [], "no navigation here");
+			assert.equal(chat.href(), href);
+		} finally { await chat.close(); }
+	});
+
+	it("a citation chip in the message box asks the conversation window, even for another lesson", async () => {
+		const chat = await mountDock(lesson);
+		try {
+			const link = serializeCitation(rootsCitation("two"));
+			await chat.message({ type: "insert-link", chatId: "one", link });
+			const chip = chat.document.querySelector<HTMLElement>('[data-testid="composer"] [data-testid="citation-chip"] button');
+			assert.ok(chip, "the inserted link is a chip");
+			const href = chat.href();
+			sent.length = 0;
+			await chat.click(chip);
+			assert.deepEqual(sent, [{ type: "show-passage", chatId: "two", link }]);
+			assert.deepEqual(chat.navigations, [], "the dock window never navigates on a citation click");
+			assert.equal(chat.href(), href);
+		} finally { await chat.close(); }
+	});
+
 	it("mod+J opens the question's thread as the column, not a floating popover", async () => {
 		const chat = await mountDock(probing);
 		try {
@@ -238,24 +304,31 @@ describe("dock window: forwarded requests", () => {
 });
 
 describe("dock window: first load", () => {
-	// The page is server-rendered with the server snapshot ("unavailable"),
-	// so hydration paints the lesson layout and the role then switches to
-	// the dock layout. The plugin surface boundary must follow the new body,
-	// or nothing the dock window submits finds its session view.
-	it("after hydration the dock is live inside the page's surface boundary", async () => {
+	// The page passes ?lhSplit=dock to Chat, so the server HTML is already the
+	// dock layout and hydration draws the same tree: no lesson layout first,
+	// no swap afterwards, and the page body stays the surface boundary.
+	it("the server HTML is the dock, and hydration keeps it live", async () => {
 		const chat = await mountDock(lesson, { hydrate: true });
 		try {
 			assert.deepEqual(chat.recoverableErrors, [], "hydration matched the server HTML");
-			// The fixture's lesson layout has what the dock window leaves out.
-			for (const shown of ["data-plugin-chrome-title", 'data-testid="plan-chip"', 'data-testid="user-message"']) {
-				assert.ok(chat.serverHtml.includes(shown), `the server rendered the lesson layout (${shown})`);
+			assert.ok(chat.serverHtml.includes('data-dock-layout="fill"'), "the server rendered the dock layout");
+			for (const left of ["data-plugin-chrome-title", 'data-testid="plan-chip"', 'data-testid="user-message"', "lh-transcript-column"]) {
+				assert.equal(chat.serverHtml.includes(left), false, `nothing of the lesson layout in the server HTML (${left})`);
 			}
-			assert.ok(chat.document.querySelector('[data-dock-layout="fill"]'), "the dock layout after hydration");
-			assert.equal(chat.has("plan-chip"), false);
-			assert.equal(chat.has("user-message"), false);
+			assert.ok(chat.document.querySelector('[data-dock-layout="fill"]'), "still the dock layout after hydration");
 			const boundary = findCurrentSurfaceBoundary(chat.document as unknown as Document);
 			assert.ok(boundary, "the session view has a live surface boundary");
 			assert.equal(boundary.body.contains(chat.document.querySelector('[data-testid="composer"]')), true);
+		} finally { await chat.close(); }
+	});
+
+	it("the fixture's lesson layout has what the dock window leaves out", async () => {
+		// Without the page's role the server render is the lesson layout.
+		const chat = await mountDock(lesson, { hydrate: true, pageRole: false });
+		try {
+			for (const shown of ["data-plugin-chrome-title", 'data-testid="plan-chip"', 'data-testid="user-message"']) {
+				assert.ok(chat.serverHtml.includes(shown), `the lesson layout shows ${shown}`);
+			}
 		} finally { await chat.close(); }
 	});
 });

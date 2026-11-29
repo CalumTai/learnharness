@@ -60,7 +60,9 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 	});
 	window.__lhPluginWindow = owner;
 	const connect = (): NotifySource => ({ close() {}, onOpen() {}, onEvent() {} });
-	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
+	// Router pushes/replaces are recorded, never performed.
+	const navigations: string[] = [];
+	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push(href: string) { navigations.push(href); }, replace(href: string) { navigations.push(href); }, async prefetch() {} };
 	const container = document.querySelector("#root")!;
 	let root: Root | undefined = hydrate ? undefined : createRoot(container);
 	let serverHtml = "";
@@ -103,6 +105,8 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 		document: dom.document, owner, render,
 		/** With `hydrate`: the server HTML, and hydration's recoverable errors (a mismatch). */
 		serverHtml, recoverableErrors,
+		/** Every router push/replace, in order. */
+		navigations,
 		async resize(value: number) { width = value; Object.defineProperty(dom.window, "innerWidth", { configurable: true, value }); await act(async () => { window.dispatchEvent(new dom.window.Event("resize")); }); },
 		async click(element: HTMLElement) { await act(async () => { element.dispatchEvent(new dom.window.Event("click", { bubbles: true })); }); },
 		async close() {

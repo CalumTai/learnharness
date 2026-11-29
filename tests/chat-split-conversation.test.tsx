@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Chat } from "../components/chat.tsx";
 import { isDictationActive } from "../components/dictation-state.ts";
+import { citationSourceHref } from "../components/citation-source.ts";
 import { sideOpenMessage, splitStore, type SplitMessage } from "../components/split-window.ts";
+import { serializeCitation } from "../src/core/citations.ts";
 import { kbdEventForAction } from "../src/core/keyboard.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
@@ -17,12 +19,13 @@ type BridgeRole = Parameters<Parameters<Bridge["onRole"]>[0]>[0];
 // through it before Chat mounts. Production code is untouched.
 const sent: SplitMessage[] = [];
 let pushRole: ((role: BridgeRole) => void) | undefined;
+let deliver: ((message: SplitMessage) => void) | undefined;
 const bridge: Bridge = {
 	role: () => new Promise<BridgeRole>(() => {}),
 	toggle() {},
 	send: (message) => { sent.push(message); },
 	onRole: (listener) => { pushRole = listener; return () => { pushRole = undefined; }; },
-	onMessage: () => () => {},
+	onMessage: (listener) => { deliver = listener; return () => { deliver = undefined; }; },
 };
 
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -137,6 +140,10 @@ async function mountChat(role: BridgeRole, messages: LhMessage[], { kind }: { ki
 			await act(async () => { editor.textContent = value; editor.dispatchEvent(new window.Event("input", { bubbles: true })); });
 		},
 		spacerHeight: () => fixture.document.querySelector<HTMLElement>('[data-testid="dock-spacer"]')?.style.height,
+		async message(message: SplitMessage) {
+			assert.ok(deliver, "the store relays the bridge's messages");
+			await act(async () => { deliver!(message); });
+		},
 		sideButtons: () => Array.from(fixture.document.querySelectorAll<HTMLElement>('[data-testid="side-conversation-button"]')),
 		posts: () => requests.filter((request) => request.method === "POST").map((request) => request.url),
 		async shortcut(action: Parameters<typeof kbdEventForAction>[0] | "abort-turn" | "cycle-fields") {
@@ -254,7 +261,83 @@ describe("conversation window while split", () => {
 	});
 });
 
+// A passage the learner clicked in the dock window ("Show in the lesson", a
+// citation chip): shown here, the dock window only asks.
+describe("conversation window: show-passage from the dock window", () => {
+	const citation = (chatId: string) => ({ version: 1 as const, chatId, messageId: "lesson", text: "roots", start: 26, end: 31, prefix: "passage about ", suffix: "." });
+	it("a passage of this lesson is revealed in the transcript", async () => {
+		const highlights = new Map<string, unknown>();
+		const savedCss = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+		const savedHighlight = Object.getOwnPropertyDescriptor(globalThis, "Highlight");
+		Object.defineProperty(globalThis, "CSS", { configurable: true, value: { highlights } });
+		Object.defineProperty(globalThis, "Highlight", { configurable: true, value: class { constructor(public range: Range) {} } });
+		const chat = await mountChat("conversation", lesson);
+		// linkedom's Range cannot be positioned: a minimal one that can, and
+		// reads its text back, for the reveal's resolved range.
+		Object.defineProperty(chat.document, "createRange", { configurable: true, value: () => {
+			const range = {
+				startContainer: null as Node | null, startOffset: 0, endContainer: null as Node | null, endOffset: 0,
+				setStart(node: Node, offset: number) { range.startContainer = node; range.startOffset = offset; },
+				setEnd(node: Node, offset: number) { range.endContainer = node; range.endOffset = offset; },
+				getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }),
+				getClientRects: () => [],
+				toString: () => range.startContainer === range.endContainer ? (range.startContainer?.textContent ?? "").slice(range.startOffset, range.endOffset) : "",
+			};
+			return range;
+		} });
+		const prototype = chat.document.defaultView!.HTMLElement.prototype;
+		const savedScrollTo = Object.getOwnPropertyDescriptor(prototype, "scrollTo");
+		const scrolled: Element[] = [];
+		Object.defineProperty(prototype, "scrollTo", { configurable: true, value(this: Element) { scrolled.push(this); } });
+		try {
+			await chat.message({ type: "show-passage", chatId: "one", link: serializeCitation(citation("one")) });
+			// The reveal pulses the cited words (its first step is a 0ms timer).
+			await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+			const pulse = highlights.get("lh-citation") as { range: Range } | undefined;
+			assert.ok(pulse, "the cited words are highlighted");
+			assert.equal(pulse.range.toString(), "roots");
+			assert.ok(scrolled.some((element) => element.matches('[role="log"] > div')), "the transcript scrolls to them");
+			assert.deepEqual(chat.navigations, []);
+		} finally {
+			if (savedScrollTo) Object.defineProperty(prototype, "scrollTo", savedScrollTo); else Reflect.deleteProperty(prototype, "scrollTo");
+			await chat.close();
+			if (savedCss) Object.defineProperty(globalThis, "CSS", savedCss); else Reflect.deleteProperty(globalThis, "CSS");
+			if (savedHighlight) Object.defineProperty(globalThis, "Highlight", savedHighlight); else Reflect.deleteProperty(globalThis, "Highlight");
+		}
+	});
+
+	it("a passage of another lesson opens that lesson at the passage", async () => {
+		const chat = await mountChat("conversation", lesson);
+		try {
+			await chat.message({ type: "show-passage", chatId: "two", link: serializeCitation(citation("two")) });
+			assert.deepEqual(chat.navigations, [citationSourceHref(citation("two"))]);
+		} finally { await chat.close(); }
+	});
+
+	it("a message whose chat id is not its citation's is dropped", async () => {
+		const chat = await mountChat("conversation", lesson);
+		try {
+			await chat.message({ type: "show-passage", chatId: "one", link: serializeCitation(citation("two")) });
+			assert.deepEqual(chat.navigations, []);
+		} finally { await chat.close(); }
+	});
+});
+
 describe("unsplit window", () => {
+	it("keeps today's height cap on the question area", async () => {
+		const chat = await mountChat("none", questioned);
+		try {
+			const area = chat.document.querySelector<HTMLElement>('[data-testid="question-dock"] [data-dock-scroll-area]');
+			assert.ok(area, "the question area");
+			assert.ok(area.className.includes("max-h-[var(--dock-max-h,55dvh)]"), "the area is capped");
+			// The viewport's parent is the width container, whose parent is the block.
+			const block = area.closest<HTMLElement>("[data-dock-viewport]")?.parentElement?.parentElement;
+			assert.ok(block, "the dock's block");
+			assert.equal(/--dock-max-h:\s*none/.test(block.getAttribute("style") ?? ""), false, "the overlay does not lift the cap at rest");
+			assert.equal(chat.document.querySelector("[data-dock-layout]"), null, "the overlay layout");
+		} finally { await chat.close(); }
+	});
+
 	it("keeps the composer in its dock", async () => {
 		const chat = await mountChat("none", lesson);
 		try {

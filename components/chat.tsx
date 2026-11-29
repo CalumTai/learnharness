@@ -63,10 +63,13 @@ import {
 	sideSegmentId,
 	textPartMessageId,
 	kbdEventForAction as kbdEventForChat,
+	collectCitations,
+	serializeCitation,
 	type ChatInput,
 	type ChatSettings,
 	type LhMessage,
 	type ModelSlotName,
+	type TutorCitation,
 } from "@/src/core";
 import { PlanBlock, PlanPopup, commentablePlanBlock, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
@@ -146,6 +149,10 @@ const COLUMN = "lh-transcript-column mx-auto w-full px-6";
 const DOCK = "mx-auto w-full max-w-[46rem] px-4";
 // The split screen's dock window: the dock is its column's full width.
 const DOCK_FILL = "w-full px-4";
+// …and its question / practice area takes its natural height (the column
+// scrolls instead, owner ruling): `none` is the dock height budget's own
+// uncapped value for --dock-max-h, replacing the 55dvh / 40vh fallbacks.
+const FILL_UNCAPPED = { "--dock-max-h": "none" } as React.CSSProperties;
 // The DOCK container's fixed width (46rem, questionCardGeometry at the
 // root font size — with its horizontal chrome, px-4 + the shell's 1px
 // borders: an adapted card's content width plus that chrome is the
@@ -288,6 +295,7 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
+	initialSplitRole,
 }: {
 	chatId: string;
 	title: string;
@@ -311,6 +319,11 @@ export function Chat({
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
+	/** The page's own reading of the split screen's dock-window query
+	 *  (lhSplit=dock): the server render and hydration then already draw
+	 *  the dock layout, which the split store (server snapshot
+	 *  "unavailable") could only switch to after hydration. */
+	initialSplitRole?: "dock";
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
@@ -343,19 +356,18 @@ export function Chat({
 	// above it and an open side thread as the right-hand column; side
 	// threads always open as that column, and the conversation window's
 	// forwarded side questions and citations land here (see the
-	// splitStore().onMessage subscription).
-	const splitRole = useSplitRole();
+	// splitStore().onMessage subscription). The page passes the dock role
+	// (initialSplitRole) so the window's first paint is already the dock: a
+	// dock window's role is its URL, and never changes after load.
+	const storeSplitRole = useSplitRole();
+	const splitRole = initialSplitRole ?? storeSplitRole;
 	const splitConversation = splitRole === "conversation";
 	const splitDock = splitRole === "dock";
 	const splitConversationRef = useRef(splitConversation);
 	splitConversationRef.current = splitConversation;
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
 	const pathname = usePathname();
-	// The dock window is server-rendered with the server snapshot, so its
-	// first paint is the lesson layout; the dock layout replaces it right
-	// after hydration with a new body element. Its own view key registers
-	// that body as the surface boundary (the old one is gone from the page).
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: splitDock ? `${chatId}:dock` : chatId, bodyRef: sessionFindScopeRef });
+	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef });
 	const { manager: pluginManager } = usePlugins();
 	const [, submissionChanged] = useState(0);
 	const [preparationError, setPreparationError] = useState<string>();
@@ -1159,7 +1171,7 @@ export function Chat({
 	useEffect(() => {
 		if (!splitDock) return;
 		return splitStore().onMessage((message) => {
-			if (message.type === "lesson" || message.chatId !== chatId) return;
+			if ((message.type !== "side-open" && message.type !== "insert-link") || message.chatId !== chatId) return;
 			if (message.type === "side-open") {
 				const { sourceMessageId, questionCallId, passage } = message;
 				splitHandoffRef.current.openSideThread({ anchor: { kind: "composer" }, mode: "panel", sourceMessageId, questionCallId, passage });
@@ -1178,21 +1190,43 @@ export function Chat({
 	const router = useRouter();
 	const transcriptElementRef = useRef<HTMLElement | null>(null);
 	transcriptElementRef.current = transcriptElement;
+	// Go to a citation's source: highlight it in this transcript, or open
+	// its own lesson at that message (revealCitationSource).
+	const revealSource = useCallback((citation: TutorCitation) => {
+		const context = scrollContextRef.current;
+		// History window: the cited message may not be mounted yet.
+		if (citation.chatId === chatId && historyHiddenRef.current > 0) flushSync(() => historyWindow.setHidden(0));
+		revealCitationSource({
+			transcript: transcriptElementRef.current,
+			scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
+			citation,
+			currentChatId: chatId,
+			navigate: (href) => router.push(href),
+		});
+	}, [chatId, router]);
 	const citationActions = useMemo<CitationActions>(() => ({
 		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
-		openSource: (citation) => {
-			const context = scrollContextRef.current;
-			// History window: the cited message may not be mounted yet.
-			if (citation.chatId === chatId && historyHiddenRef.current > 0) flushSync(() => historyWindow.setHidden(0));
-			revealCitationSource({
-				transcript: transcriptElementRef.current,
-				scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
-				citation,
-				currentChatId: chatId,
-				navigate: (href) => router.push(href),
-			});
-		},
-	}), [chatId, router]);
+		// Split dock window (owner): the passage is in the conversation
+		// window's transcript, so that window shows it, opening its lesson
+		// first if it is another one. This window never navigates on a
+		// citation click.
+		openSource: splitDock
+			? (citation) => { splitStore().send({ type: "show-passage", chatId: citation.chatId, link: serializeCitation(citation) }); }
+			: (citation) => revealSource(citation),
+	}), [revealSource, splitDock]);
+	// Split conversation window: a passage clicked in the dock window, shown
+	// here through the same reveal (another lesson's opens that lesson, and
+	// the dock window follows it).
+	const revealSourceRef = useRef(revealSource);
+	revealSourceRef.current = revealSource;
+	useEffect(() => {
+		if (!splitConversation) return;
+		return splitStore().onMessage((message) => {
+			if (message.type !== "show-passage") return;
+			const citation = collectCitations(message.link)[0]?.citation;
+			if (citation && citation.chatId === message.chatId) revealSourceRef.current(citation);
+		});
+	}, [splitConversation]);
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -2743,7 +2777,8 @@ export function DockOverlay({
 	 *  its gradient band and the 46rem width. "fill" (the split screen's dock
 	 *  window): in normal flow, filling its column — no band, no width cap;
 	 *  the column's measured width is both the dock's width and the
-	 *  adaptive question layout's limit, so the dock never widens or morphs. */
+	 *  adaptive question layout's limit, so the dock never widens or morphs;
+	 *  no height cap on the question / practice area (the column scrolls). */
 	layout?: "overlay" | "fill";
 }) {
 	const fill = layout === "fill";
@@ -3162,7 +3197,7 @@ export function DockOverlay({
 	return (
 		<div className={fill ? undefined : "pointer-events-none absolute inset-x-0 bottom-0"} style={fill ? undefined : { right: sbInset }} data-dock-layout={fill ? "fill" : undefined} hidden={hidden || undefined} inert={hidden || undefined} aria-hidden={hidden ? "true" : undefined}>
 			{!fill && <div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />}
-			<div ref={blockRef} className="relative bg-background pb-5">
+			<div ref={blockRef} className="relative bg-background pb-5" style={fill ? FILL_UNCAPPED : undefined}>
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={fill ? DOCK_FILL : DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
