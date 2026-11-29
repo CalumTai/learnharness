@@ -257,9 +257,10 @@ the document, top bar or sidebar. Plugins may still provide their own bounded
 scrollers; content that fits does not create a second host scrollbar. Page-body
 surfaces are separate overlay siblings, not children of the background scroll viewport.
 
-`ctx.app` exposes `pathname()`, `openSession(id)`, `openHome()`, `openView(id)` and
-`openSettings()`; the latter two target this plugin. It exposes no private React context
-or graph-selection internals.
+`ctx.app` exposes `pathname()`, `openSession(id)`, `openHome()`, `openView(id)`,
+`openViewInWindow(id)`, `toggleSplitWindow()`, `splitRole()`, `onSplitChange(listener)` and
+`openSettings()`; `openView`, `openViewInWindow` and `openSettings` target this plugin. It
+exposes no private React context or graph-selection internals.
 
 `ctx.app.splitRole()` reports which side of a split-screen lesson this window is:
 `"conversation"` (the window showing the transcript), `"dock"` (the second window holding
@@ -268,6 +269,10 @@ the lesson dock), `"none"` (no split yet), or `"unavailable"` (no desktop app).
 split; it does nothing when the role is `"unavailable"` or `"dock"`. `ctx.app.onSplitChange(listener)`
 runs after the role changes and returns an unsubscribe; it also ends when the plugin is
 disabled. Without the desktop app these methods are inert: the role stays `"unavailable"`.
+In the dock window, `openSession`, `openHome` and `openView` (and `openViewInWindow` when it
+navigates) move the conversation window, and the dock window follows it. While split, the
+conversation window's top bar leaves out the actions of a plugin that registered a submission
+interceptor; the dock window's top band shows them.
 
 ### Actions
 
