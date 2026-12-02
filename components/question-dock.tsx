@@ -679,6 +679,17 @@ function QuestionDockForm({
 				}
 				return;
 			}
+			// LOCAL PATCH (confidence-shortcut): Shift+←/→ in the dock's own
+			// typing fields (thinking/answer) adjusts confidence instead of
+			// selecting text, so it works mid-typing. Option+Shift+arrows
+			// still select by word.
+			if (typing && e.shiftKey && !modded && (e.key === "ArrowLeft" || e.key === "ArrowRight")
+				&& kind === "quiz" && !sel.dontKnow && (rootRef.current?.contains(t) || t === thinkingRef.current)) {
+				e.preventDefault();
+				setConfIdx((i) => Math.min(CONFIDENCE_STOPS.length - 1, Math.max(0, i + (e.key === "ArrowRight" ? 1 : -1))));
+				confidenceRef.current?.scrollIntoView({ block: "nearest" });
+				return;
+			}
 			// Keys from a typing surface keep their meaning (arrows move
 			// the caret, space types).
 			if (typing || modded) return;
