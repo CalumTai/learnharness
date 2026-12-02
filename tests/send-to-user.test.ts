@@ -179,6 +179,16 @@ describe("send_to_user transcript projection", () => {
 		assert.deepEqual(projectView(JSON.parse(JSON.stringify(messages))), view, "reload is identical, without consulting a provider gate");
 	});
 
+	it("shows prose once when the model writes it as text and also sends it", () => {
+		const lesson = "Your algebra is correct line by line. The region between the curves gives pi.";
+		const messages = [assistant([fauxThinking(""), fauxText(lesson), outputCall(lesson), fauxToolCall("quiz", { question: "Q?" }, { id: "quiz-1" })]), ack()];
+		assert.deepEqual(prose(projectView(messages)), [lesson]);
+		const live = { inFlight: true, streamingIds: new Set(["a1"]), executions: new Map() };
+		assert.deepEqual(prose(projectView([assistant([fauxText(lesson), outputCall(lesson.slice(0, 50))])], live)), [lesson]);
+		assert.deepEqual(userFacingTextOf([fauxText(lesson), outputCall(lesson)]), [lesson]);
+		assert.deepEqual(prose(projectView([assistant([fauxText("Short intro."), outputCall(lesson)]), ack()])), ["Short intro.", lesson]);
+	});
+
 	it("streams available arguments as replacing prose, never as a live tool card", () => {
 		const live = { inFlight: true, streamingIds: new Set(["a1"]), executions: new Map() };
 		for (const text of ["A", "A growing", "A growing explanation."]) {

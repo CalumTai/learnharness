@@ -63,8 +63,10 @@ export function capturePluginSessionView(source: SessionViewSource): PluginSessi
   const { input, ...rest } = source;
   if (input.type === "unavailable") return freeze(structuredClone(source)) as unknown as PluginSessionViewContext;
   const { surfaceTarget, ...data } = input;
-  const copy = freeze(structuredClone({ ...rest, input: data }));
-  return Object.freeze({ ...copy, input: Object.freeze({ ...copy.input, surfaceTarget }) }) as PluginSessionViewContext;
+  // Local patch: typed loosely here; the deep structuredClone/Object.freeze
+  // inference tripped TS2589 ("excessively deep") in `next build`.
+  const copy = freeze(structuredClone({ ...rest, input: data })) as unknown as Record<string, unknown> & { input: Record<string, unknown> };
+  return Object.freeze({ ...copy, input: Object.freeze({ ...copy.input, surfaceTarget }) }) as unknown as PluginSessionViewContext;
 }
 /** Lazy for render-time disabled predicates; the chrome forces a fresh capture on click. */
 export function createPluginSessionActionContext(base: Omit<Extract<PluginActionContext, { surface: "session"; placement: "top-bar" }>, "view">,
