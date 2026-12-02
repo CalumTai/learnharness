@@ -127,3 +127,46 @@ it("server: spawn an orchestrator, save settings from chat, start chunk 1 by num
 	assert.match(ctx.instructions.join("\n"), /Always begin with an example[\s\S]*~\/Griffiths[\s\S]*pp 1-60/);
 	assert.deepEqual(ctx.tools, { demo: true, research: false });
 });
+
+it("server (local folder-tools patch): the orchestrator creates/renames/moves/deletes subfolders, starts sessions in a subfolder (auto-started), and moves sessions, all inside its own folder", async () => {
+	const { changeOrchestration, startThreadFromChat, manageFoldersFromChat, moveSessionFromChat, folderTreeText, orchestrationContextFor } = await import("../src/server/orchestration.ts");
+	const { sourceDirectory } = await import("../src/server/source-organization.ts");
+	const { chatStore } = await import("../src/store/chats.ts");
+	const root = sourceDirectory.change({ action: "create-folder", name: "Papers", parentId: null }).createdFolderId!;
+	const outside = sourceDirectory.change({ action: "create-folder", name: "Elsewhere", parentId: null }).createdFolderId!;
+	const orch = changeOrchestration({ action: "spawn-orchestrator", folderId: root }).chatId!;
+	const folders = () => sourceDirectory.read().organization.folders;
+	assert.match(manageFoldersFromChat(root, { action: "create", name: "Foundations" }), /Created the folder "Foundations" in "Papers"/);
+	assert.match(manageFoldersFromChat(root, { action: "create", name: "Probability", parent: "Foundations" }), /in "Papers\/Foundations"/);
+	assert.match(manageFoldersFromChat(root, { action: "create", name: "foundations" }), /already exists/);
+	assert.match(manageFoldersFromChat(root, { action: "create", name: "MOT", position: "top" }), /MOT/);
+	const mot = folders().find((f) => f.name === "MOT")!.id;
+	assert.equal(sourceDirectory.read().organization.order?.[root]?.[0], mot, "position top leads the folder");
+	assert.match(manageFoldersFromChat(root, { action: "rename", folder: "MOT", name: "MOT paper" }), /Renamed "MOT" to "MOT paper"/);
+	assert.throws(() => manageFoldersFromChat(root, { action: "rename", folder: outside, name: "x" }), /outside/);
+	assert.throws(() => manageFoldersFromChat(root, { action: "delete", folder: "." }), /own folder/);
+	assert.throws(() => manageFoldersFromChat(root, { action: "move", folder: "Foundations", parent: "Foundations/Probability" }), /into itself/);
+
+	const kicked: string[] = [];
+	assert.match(startThreadFromChat(orch, { title: "F1 Measure theory", brief: "Ch 1", folder: "Foundations/Probability" }, (id) => kicked.push(id)),
+		/in "Papers\/Foundations\/Probability"[\s\S]*already opening/);
+	const f1 = chatStore.listChats().find((c) => c.title === "F1 Measure theory")!;
+	const prob = folders().find((f) => f.name === "Probability")!.id;
+	assert.equal(sourceDirectory.read().organization.placements[f1.id]?.folderId, prob);
+	assert.deepEqual(kicked, [f1.id], "the new session's opening turn is kicked");
+	assert.match(startThreadFromChat(orch, { title: "Quiet one", autostart: false }, (id) => kicked.push(id)), /learner opens it to begin/);
+	assert.equal(kicked.length, 1, "autostart: false leaves it idle");
+	assert.match(orchestrationContextFor(f1.id).instructions.join("\n"), /Ch 1/, "the brief still layers");
+
+	assert.match(moveSessionFromChat(root, { session: "F1 Measure theory", folder: "MOT paper", position: "top" }), /Moved "F1 Measure theory" into "Papers\/MOT paper"/);
+	assert.equal(sourceDirectory.read().organization.placements[f1.id]?.folderId, mot);
+	assert.throws(() => moveSessionFromChat(root, { session: "F1 Measure theory", folder: outside }), /outside/);
+	assert.throws(() => manageFoldersFromChat(root, { action: "delete", folder: "MOT paper" }), /not empty/);
+	assert.match(manageFoldersFromChat(root, { action: "delete", folder: "MOT paper", move_contents_up: true }), /No session was deleted/);
+	assert.equal(sourceDirectory.read().organization.placements[f1.id]?.folderId, root);
+	assert.ok(chatStore.getChat(f1.id), "the session survives");
+	const tree = folderTreeText(root);
+	assert.match(tree, /📁 Papers[\s\S]*📁 Foundations[\s\S]*📁 Probability/);
+	assert.match(tree, /Papers · Orchestrator \[you, the orchestrator\]/);
+	assert.match(orchestrationContextFor(orch).instructions.join("\n"), /Your folder tree right now[\s\S]*F1 Measure theory/);
+});

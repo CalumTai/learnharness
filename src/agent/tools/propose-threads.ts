@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { FOLDER_TOOL_KEYS, PROPOSE_THREADS_TOOL, UPDATE_FOLDER_SETTINGS_TOOL, START_THREAD_TOOL, parseThreadProposal } from "../../core/orchestration.ts";
+import { FOLDER_TOOL_KEYS, PROPOSE_THREADS_TOOL, UPDATE_FOLDER_SETTINGS_TOOL, START_THREAD_TOOL, MANAGE_FOLDERS_TOOL, MOVE_SESSION_TOOL, parseThreadProposal } from "../../core/orchestration.ts";
 
 /** LOCAL PATCH (folder-orchestrator): the orchestrator's split proposal.
  * The call's arguments ARE the proposal: the transcript card renders one
@@ -55,16 +55,61 @@ const startSchema = Type.Object({
 	chunk: Type.Optional(Type.Integer({ minimum: 1, description: "The chunk's number in your latest propose_threads list, 1 = first." })),
 	title: Type.Optional(Type.String({ description: "Session title. Required when not starting a proposed chunk; otherwise overrides the chunk's title." })),
 	brief: Type.Optional(Type.String({ description: "The session's complete brief. Omit to use the chunk's brief; when the learner added wishes, give the chunk's brief plus those wishes." })),
+	folder: Type.Optional(Type.String({ description: "LOCAL PATCH (folder-tools): the subfolder to start it in: a name (\"MOT\"), a path inside your folder (\"Foundations/Probability\") or a folder id. Omit for your own folder. Create the subfolder first with manage_folders if it doesn't exist." })),
+	autostart: Type.Optional(Type.Boolean({ description: "Default true: the new session's tutor starts right away, so the session is ready when the learner opens it. false only if the learner asked to start it themselves." })),
 });
 
-export function startThreadTool(start: (input: { chunk?: number; title?: string; brief?: string }) => string): AgentTool<typeof startSchema> {
+export function startThreadTool(start: (input: { chunk?: number; title?: string; brief?: string; folder?: string; autostart?: boolean }) => string): AgentTool<typeof startSchema> {
 	return {
 		name: START_THREAD_TOOL,
 		label: START_THREAD_TOOL,
-		description: "Start ONE new study session in this folder, from a chunk of your latest proposal (or a custom title + brief). Only when the learner asks for it. The session appears in the sidebar inside the folder; the learner opens it to begin.",
+		description: "Start ONE new study session in this folder or one of its subfolders, from a chunk of your latest proposal (or a custom title + brief). Only when the learner asks for it. The session appears in the sidebar in that folder and its tutor begins right away.",
 		parameters: startSchema,
 		execute: serverExecute(START_THREAD_TOOL, startSchema, async (input) => {
 			try { return start(input); }
+			catch (error) { return { ok: false, error: (error as Error).message }; }
+		}),
+	};
+}
+
+/** LOCAL PATCH (folder-tools): create, rename, move and delete subfolders
+ * inside the orchestrator's own folder (sidebar folders, not disk folders). */
+const foldersSchema = Type.Object({
+	action: Type.Union([Type.Literal("create"), Type.Literal("rename"), Type.Literal("move"), Type.Literal("delete")]),
+	folder: Type.Optional(Type.String({ description: "rename/move/delete: the subfolder (name, path inside your folder, or folder id)." })),
+	parent: Type.Optional(Type.String({ description: "create/move: the folder to put it in (name, path or id). Omit for your own folder." })),
+	name: Type.Optional(Type.String({ description: "create: the new folder's name. rename: the new name." })),
+	position: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("bottom")], { description: "create/move: put it first or last in its parent. Omit to keep the default order." })),
+	move_contents_up: Type.Optional(Type.Boolean({ description: "delete: if the folder isn't empty, first move its sessions and subfolders into its parent. Sessions are never deleted." })),
+});
+
+export function manageFoldersTool(run: (input: { action: string; folder?: string; parent?: string; name?: string; position?: "top" | "bottom"; move_contents_up?: boolean }) => string): AgentTool<typeof foldersSchema> {
+	return {
+		name: MANAGE_FOLDERS_TOOL,
+		label: MANAGE_FOLDERS_TOOL,
+		description: "Organize the sidebar inside your folder: create, rename, move or delete subfolders (any depth). These are the app's sidebar folders, not folders on disk. Deleting never deletes sessions. Returns the updated folder tree.",
+		parameters: foldersSchema,
+		execute: serverExecute(MANAGE_FOLDERS_TOOL, foldersSchema, async (input) => {
+			try { return run(input as never); }
+			catch (error) { return { ok: false, error: (error as Error).message }; }
+		}),
+	};
+}
+
+const moveSchema = Type.Object({
+	session: Type.String({ description: "The session to move: its session id (from the folder tree) or its exact title." }),
+	folder: Type.Optional(Type.String({ description: "Where to move it: a subfolder name, a path inside your folder, or a folder id. Omit for your own folder." })),
+	position: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("bottom")], { description: "Put it first or last in that folder. Omit to keep the default order." })),
+});
+
+export function moveSessionTool(run: (input: { session: string; folder?: string; position?: "top" | "bottom" }) => string): AgentTool<typeof moveSchema> {
+	return {
+		name: MOVE_SESSION_TOOL,
+		label: MOVE_SESSION_TOOL,
+		description: "Move a session that is already inside your folder tree into another folder of the tree (or reorder it to the top/bottom). Returns the updated folder tree.",
+		parameters: moveSchema,
+		execute: serverExecute(MOVE_SESSION_TOOL, moveSchema, async (input) => {
+			try { return run(input as never); }
 			catch (error) { return { ok: false, error: (error as Error).message }; }
 		}),
 	};
