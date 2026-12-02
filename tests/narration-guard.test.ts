@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { QUESTION_TOOLS } from "../src/core/pending.ts";
 import {
 	isNarrationBlock, makeNarrationGuard, narrationGuardApplies, NARRATION_BLOCK_REASON,
-	NARRATION_GUARD_MAX_BLOCKS, SEND_TO_USER_DELIVERY_RULE,
+	NARRATION_GUARD_MAX_BLOCKS, SEND_TO_USER_DELIVERY_RULE, BARE_QUESTION_BLOCK_REASON,
 } from "../src/agent/narration-guard.ts";
 import { sendToUserApplies } from "../src/agent/tools/send-to-user.ts";
 
@@ -44,7 +44,7 @@ describe("narrationGuardApplies", () => {
 		});
 	}
 	it("pins the approved delivery and retry wording", () => {
-		assert.equal(SEND_TO_USER_DELIVERY_RULE, "## Delivering your prose\n\nDeliver learner-facing prose through `send_to_user`; ordinary response text may be converted into summarized thinking instead of reaching the learner. Send the complete explanation, example, or commentary before calling the accompanying question tool. Question-only turns do not require an extra message. A question whose response contains narration but no delivered prose may be rejected so you can deliver the missing explanation and retry.");
+		assert.equal(SEND_TO_USER_DELIVERY_RULE, "## Delivering your prose\n\nDeliver learner-facing prose through `send_to_user`; ordinary response text may be converted into summarized thinking instead of reaching the learner. Send the complete explanation, example, or commentary before calling the accompanying question tool. Never send a teaching question alone: after the learner answers or writes, first react to it in prose (resolve the answer, then teach the step), and only then call `quiz`. A question whose response contains narration but no delivered prose may be rejected so you can deliver the missing explanation and retry.");
 		assert.equal(NARRATION_BLOCK_REASON, "This response contains narration but no delivered learner-facing prose. Write the explanation or commentary the learner needs through `send_to_user`, then retry this question. Deliver learner-facing content, not internal reasoning.");
 	});
 });
@@ -121,5 +121,52 @@ describe("makeNarrationGuard", () => {
 		}
 		assert.equal(await ask(g, msg(thinking("narration"), quiz)), undefined);
 		assert.equal((await ask(makeNarrationGuard(), msg(thinking("narration"), quiz)))?.block, true);
+	});
+});
+
+describe("bare teaching questions (local patch: no-bare-questions)", () => {
+	const user = { role: "user", content: "ok go on" };
+	const answered = { role: "toolResult", toolName: "quiz", toolCallId: "q0", isError: false, content: [{ type: "text", text: "{}" }] };
+	const blockedTry = { role: "toolResult", toolName: "quiz", toolCallId: "q1", isError: true, content: [{ type: "text", text: "blocked" }] };
+	const prose = msg({ type: "text", text: "Right: here is why." }, { type: "toolCall", id: "d", name: "demo", arguments: {} });
+	const askIn = (g: ReturnType<typeof makeNarrationGuard>, history: unknown[], m: never, name = "quiz") =>
+		g.beforeToolCall!({ assistantMessage: m, toolCall: { ...quiz, name }, context: { messages: [...history, m] } } as never);
+
+	it("blocks a check sent straight after an answer, with the specific reason", async () => {
+		const r = await askIn(makeNarrationGuard(), [answered], msg({ type: "thinking", thinking: "" }, quiz));
+		assert.equal(r?.block, true);
+		assert.equal(r?.reason, BARE_QUESTION_BLOCK_REASON);
+	});
+	it("blocks a question sent straight after a learner message", async () => {
+		assert.equal((await askIn(makeNarrationGuard(), [user], msg(quiz)))?.block, true);
+	});
+	it("allows prose in the same response or earlier in the run", async () => {
+		const g = makeNarrationGuard();
+		assert.equal(await askIn(g, [answered], msg({ type: "text", text: "Correct, because…" }, quiz)), undefined);
+		assert.equal(await askIn(g, [answered, prose, { role: "toolResult", toolName: "demo", toolCallId: "d", isError: false, content: [] }], msg(quiz)), undefined);
+	});
+	it("credits a delivered send_to_user, not a failed one", async () => {
+		const g = makeNarrationGuard();
+		const m = msg(output(), quiz);
+		await delivered(g, m);
+		assert.equal(await askIn(g, [answered], m), undefined);
+		const earlier = msg(output());
+		const failed = { role: "toolResult", toolName: "send_to_user", toolCallId: "s", isError: true, content: [] };
+		assert.equal((await askIn(makeNarrationGuard(), [answered, earlier, failed], msg(quiz)))?.block, true);
+	});
+	it("still needs prose when retrying after a block", async () => {
+		const g = makeNarrationGuard();
+		assert.equal((await askIn(g, [answered, msg(quiz), blockedTry], msg(quiz)))?.block, true);
+		assert.equal(await askIn(makeNarrationGuard(), [answered, msg(quiz), blockedTry], msg({ type: "text", text: "You picked B…" }, quiz)), undefined);
+	});
+	it("does not count prose from before the learner's answer", async () => {
+		assert.equal((await askIn(makeNarrationGuard(), [prose, answered], msg(quiz)))?.block, true);
+	});
+	it("leaves ask_user_question and probe alone, and gives up after the block budget", async () => {
+		assert.equal(await askIn(makeNarrationGuard(), [answered], msg(quiz), "ask_user_question"), undefined);
+		assert.equal(await askIn(makeNarrationGuard(), [answered], msg(quiz), "probe"), undefined);
+		const g = makeNarrationGuard();
+		for (let i = 0; i < NARRATION_GUARD_MAX_BLOCKS; i++) assert.equal((await askIn(g, [answered], msg(quiz)))?.block, true);
+		assert.equal(await askIn(g, [answered], msg(quiz)), undefined);
 	});
 });
