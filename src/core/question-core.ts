@@ -638,12 +638,14 @@ const OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /** Shared by the pending dock and the open side-chat snapshot. Only
  *  quizzes shuffle; keep the shuffle seed and grading keys unchanged. */
-export function questionDisplayOptions(raw: RawOptions, kind: QuestionKind, multi: boolean, toolCallId: string): {
+/** `shuffle` is the Appearance → "Shuffle quiz options" setting (default on);
+ *  off shows quiz options in the teacher's authored order. */
+export function questionDisplayOptions(raw: RawOptions, kind: QuestionKind, multi: boolean, toolCallId: string, shuffle = true): {
 	options: QuizOption[]; optionOrder?: OptionOrder;
 } {
 	const authored = normalizeWithPositions(raw);
 	const options = authored.map(({ option }) => option);
-	const displayed = kind === "quiz" ? shuffleOptions(options, seededRandom(toolCallId)) : options;
+	const displayed = kind === "quiz" && shuffle ? shuffleOptions(options, seededRandom(toolCallId)) : options;
 	if (kind === "explain" || multi || displayed.length === 0 || displayed.length > OPTION_LETTERS.length) return { options: displayed };
 	const positions = new Map(authored.map(({ option, position }) => [option, position]));
 	const optionOrder = Object.fromEntries(displayed.map((option, i) => [OPTION_LETTERS[i]!, positions.get(option)!]));

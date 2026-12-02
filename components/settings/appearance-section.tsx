@@ -518,6 +518,13 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, adaptiveQuestions: on })}
 				/>
 			</SettingsRow>
+			<SettingsRow label="Shuffle quiz options" testid="row-shuffle-quiz-options">
+				<Toggle
+					checked={resolved.shuffleQuizOptions}
+					label="Shuffle quiz options"
+					onChange={(on) => onSectionChange({ ...appearance, shuffleQuizOptions: on })}
+				/>
+			</SettingsRow>
 		</>
 	);
 }
