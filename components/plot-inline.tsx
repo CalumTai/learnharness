@@ -5,7 +5,7 @@
  * sliders for any declared params. Plotly loads lazily on first plot.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { compilePlot, defaultParams, parsePlotSpec, type Env, type PlotSpec } from "@/components/plot-spec";
+import { compilePlot, defaultParams, formatNumber, paramDecimals, parsePlotSpec, type Env, type PlotSpec } from "@/components/plot-spec";
 import { useAppearance } from "@/components/settings/appearance";
 
 type PlotlyLike = {
@@ -74,7 +74,7 @@ export function PlotInline({ source, incomplete }: { source: string; incomplete?
 				<div className="mb-2 flex flex-wrap gap-x-5 gap-y-2 text-sm">
 					{params.map(([k, p]) => (
 						<label key={k} className="flex items-center gap-2">
-							<span className="font-mono">{p.label ?? k}</span>
+							<span>{p.label ?? k}</span>
 							<input
 								type="range"
 								min={p.min}
@@ -84,7 +84,7 @@ export function PlotInline({ source, incomplete }: { source: string; incomplete?
 								onChange={(e) => setValues((v) => ({ ...v, [k]: Number(e.target.value) }))}
 								className="w-36 accent-primary"
 							/>
-							<span className="w-12 font-mono tabular-nums text-muted-foreground">{(values[k] ?? p.value).toFixed(2)}</span>
+							<span className="min-w-12 font-mono tabular-nums font-medium">{formatNumber(values[k] ?? p.value, paramDecimals(p))}{p.unit ? ` ${p.unit}` : ""}</span>
 						</label>
 					))}
 				</div>
