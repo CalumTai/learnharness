@@ -106,6 +106,10 @@ export interface ChatStore {
 // stays.
 
 export interface GraphStore {
+	/** Node-label geometry from the render settings (tidy layout patch):
+	 *  the settle's label-footprint collision reads it. Optional — test
+	 *  doubles without it settle without collision. */
+	readLabelGeometry?(): { labelSize: number; nodeSize: number };
 	/** Append one GraphNode (ids are unique — no merging needed). */
 	appendNode(node: GraphNode): void;
 	/** Raw node lines in append order. */
