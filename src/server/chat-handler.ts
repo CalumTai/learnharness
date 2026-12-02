@@ -1,4 +1,4 @@
-import { orchestrationContextFor, saveFolderSettingsFromChat, startThreadFromChat } from "./orchestration.ts";
+import { manageFoldersFromChat, moveSessionFromChat, orchestrationContextFor, saveFolderSettingsFromChat, startThreadFromChat } from "./orchestration.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
 	createPracticeAgent,
@@ -160,6 +160,22 @@ setTurnRunner(async (chatId, input) => {
 	await res.arrayBuffer().catch(() => undefined);
 	return res.status;
 });
+/** LOCAL PATCH (folder-tools): a session the orchestrator starts runs its
+ * opening turn right away (the same text the Start button's ?prompt= sends),
+ * so the learner finds it already probing instead of idle. Deferred so the
+ * orchestrator's own tool result lands first; drained like a wake turn. */
+function kickOpeningTurn(chatId: string, prompt: string): void {
+	setTimeout(() => {
+		void (async () => {
+			const current = stores.chatStore.getChat(chatId);
+			if (!current || current.messages.some((m) => m.role === "user" || m.role === "assistant") || isTurnRunning(chatId)) return;
+			const res = await handleChatInput(chatId, { type: "text", text: prompt });
+			if (!res.ok) console.error(`[orchestration] opening turn for ${chatId} refused: ${res.status}`);
+			await res.arrayBuffer().catch(() => undefined);
+		})().catch((error) => console.error(`[orchestration] opening turn for ${chatId} failed:`, error));
+	}, 250);
+}
+
 /** The settings-resolved engine for one role — BYOK (owner, 2026-09-22):
  *  the chain (role override → slot → NOTHING) may end empty, and undefined
  *  flows through to the per-need refusal gates (runner/extraction), read
@@ -727,7 +743,9 @@ export async function handleChatInput(
 			instructions: folderLayer.instructions,
 			orchestrator: folderLayer.orchestrates !== null,
 			...(folderLayer.orchestrates !== null ? { saveFolderSettings: (input: { instructions?: string; paths?: string[]; tools?: Record<string, boolean | null> }) => saveFolderSettingsFromChat(folderLayer.orchestrates!, input),
-				startThread: (input: { chunk?: number; title?: string; brief?: string }) => startThreadFromChat(chatId, input) } : {}),
+				startThread: (input: { chunk?: number; title?: string; brief?: string; folder?: string; autostart?: boolean }) => startThreadFromChat(chatId, input, kickOpeningTurn),
+				manageFolders: (input: { action: string; folder?: string; parent?: string; name?: string; position?: "top" | "bottom"; move_contents_up?: boolean }) => manageFoldersFromChat(folderLayer.orchestrates!, input),
+				moveSession: (input: { session: string; folder?: string; position?: "top" | "bottom" }) => moveSessionFromChat(folderLayer.orchestrates!, input) } : {}),
 		},
 		// Debug (owner, 2026-10-04): teacher/prober raw provider events under
 		// LH_PROVIDER_EVENTS=1 (provider-events.ts); no-op otherwise.

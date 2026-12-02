@@ -78,9 +78,9 @@ describe("buildSessionTree", () => {
 	it("a container's manual order wins outside search; unlisted entries follow A–Z; search ignores it", () => {
 		const manual: SourceOrganization = { ...organization, order: { "": ["s3", "f-phys", "f-notes"], "f-phys": ["s1", "f-optics"] } };
 		assert.deepEqual(shape(buildSessionTree(sessions, manual, { query: "" })), [
-			{ "f-phys": [{ "f-optics": ["s2"] }, "s1"] }, { "f-notes": [] }, { "f-empty-a": [] }, { "f-empty-b": [] },
-			"s3", "s4",
-		], "folders still lead sessions inside a manual order");
+			"s3", { "f-phys": ["s1", { "f-optics": ["s2"] }] }, { "f-notes": [] }, { "f-empty-a": [] }, { "f-empty-b": [] },
+			"s4",
+		], "a manual order mixes sessions and folders (local folder-tools patch); unlisted entries follow, folders first");
 		assert.deepEqual(shape(buildSessionTree(sessions, manual, { query: "unfiled" })), ["s4", "s3"]);
 	});
 
@@ -90,6 +90,15 @@ describe("buildSessionTree", () => {
 		assert.deepEqual(closed, ["s4", "s3"]);
 		const opened = flattenSessionTree(tree, () => true);
 		assert.deepEqual(opened.flatMap((r) => r.type === "session" ? [`${r.session.id}@${r.depth}`] : []), ["s2@2", "s1@1", "s4@0", "s3@0"]);
+	});
+	it("an orchestrator (pinned) leads its folder ahead of subfolders until dragged (local folder-tools patch)", () => {
+		const pinned = new Set(["s1"]);
+		const tree = buildSessionTree(sessions, organization, { query: "", pinned });
+		const phys = tree.find((n) => n.type === "folder" && n.folder.id === "f-phys");
+		assert.deepEqual(phys && shape([phys]), [{ "f-phys": ["s1", { "f-optics": ["s2"] }] }]);
+		const dragged: SourceOrganization = { ...organization, order: { "f-phys": ["f-optics", "s1"] } };
+		const after = buildSessionTree(sessions, dragged, { query: "", pinned }).find((n) => n.type === "folder" && n.folder.id === "f-phys");
+		assert.deepEqual(after && shape([after]), [{ "f-phys": [{ "f-optics": ["s2"] }, "s1"] }], "a saved drag order wins over the pin");
 	});
 });
 
@@ -128,4 +137,5 @@ describe("graph folder filter", () => {
 		assert.deepEqual([...math].sort(), ["m1", "shared"]);
 		assert.equal(graphFolderVisibleIds({ ...base, selected: new Set(["deleted"]) }), null, "unlisted/deleted choices never blank the graph");
 	});
+
 });
