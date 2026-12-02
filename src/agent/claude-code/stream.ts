@@ -25,7 +25,7 @@ import type { AnthropicEffort } from "@earendil-works/pi-ai/api/anthropic-messag
 import { parseStreamingJson, parseToolCallArguments } from "@earendil-works/pi-ai/utils/json-parse";
 
 import { externalCliEnv } from "../../core/auth-env.ts";
-import type { LhMessage } from "../../core/native-messages.ts";
+import { SEND_TO_USER_TOOL, type LhMessage } from "../../core/native-messages.ts";
 import { offerWorkerContinuation } from "../worker-request-admission.ts";
 import { ClaudeLaunchError, createClaudeLauncher } from "./launch.ts";
 import { parseCliLine, type CliBlock, type CliEvent, type CliUsage } from "./cli-events.ts";
@@ -152,6 +152,11 @@ class ClaudeTurn {
 	private readonly partialJson = new Map<number, string>();
 	private readonly toolBlocks = new Map<number, ToolCall>();
 	private readonly intents: ToolCall[] = [];
+	/** Local patch (live-prose-preview): send_to_user calls shown while their
+	 *  arguments stream (display only; execution still waits for MCP admission). */
+	private readonly previews = new Map<number, number>();
+	private readonly previewIds = new Set<string>();
+	private readonly admittedIds = new Set<string>();
 	/** Where the current CLI message began, so an abandoned attempt can be rolled back. */
 	private messageStart: { content: number; intents: number; stopReason: StopReason } = { content: 0, intents: 0, stopReason: "pending" };
 	/** The current message called a harness tool by its bare name; the CLI rejects that call itself. */
@@ -219,6 +224,8 @@ class ClaudeTurn {
 				const partialJson = (this.partialJson.get(event.index) ?? "") + event.partialJson;
 				this.partialJson.set(event.index, partialJson);
 				block.arguments = parseStreamingJson(partialJson);
+				const previewIndex = this.previews.get(event.index);
+				if (previewIndex !== undefined) this.stream.push({ type: "toolcall_delta", contentIndex: previewIndex, delta: event.partialJson, partial: this.output });
 				return;
 			}
 
@@ -270,18 +277,34 @@ class ClaudeTurn {
 	admit(calls: ToolCall[]): void {
 		this.start();
 		for (const call of calls) {
+			this.admittedIds.add(call.id);
+			const shown = this.output.content.findIndex((b) => b.type === "toolCall" && b.id === call.id);
+			if (shown >= 0) {
+				this.output.content[shown] = call;
+				this.stream.push({ type: "toolcall_end", contentIndex: shown, toolCall: call, partial: this.output });
+				continue;
+			}
 			const contentIndex = this.output.content.length;
 			this.output.content.push(call);
 			this.stream.push({ type: "toolcall_start", contentIndex, partial: this.output });
 			this.stream.push({ type: "toolcall_end", contentIndex, toolCall: call, partial: this.output });
 		}
+		this.dropUnadmittedPreviews();
 		this.output.stopReason = "toolUse";
 		this.finish();
+	}
+
+	/** A previewed call that never cleared MCP admission must not persist as
+	 *  an executable call (no result would ever answer it). */
+	private dropUnadmittedPreviews(): void {
+		if (this.previewIds.size === 0) return;
+		this.output.content = this.output.content.filter((b) => !(b.type === "toolCall" && this.previewIds.has(b.id) && !this.admittedIds.has(b.id)));
 	}
 
 	fail(message: string, reason: "aborted" | "error"): void {
 		if (this.finished) return;
 
+		this.dropUnadmittedPreviews();
 		this.finished = true;
 		this.output.stopReason = reason;
 		this.output.errorMessage = message;
@@ -298,6 +321,7 @@ class ClaudeTurn {
 		this.contentIndexes.clear();
 		this.partialJson.clear();
 		this.toolBlocks.clear();
+		this.previews.clear(); // local patch (live-prose-preview): block indexes restart with the retry
 		this.awaitingRetry = true;
 	}
 
@@ -334,7 +358,19 @@ class ClaudeTurn {
 					this.fail("claude CLI emitted an unsupported native tool call", "error");
 					return;
 				}
-				this.toolBlocks.set(index, { type: "toolCall", id: block.id, name: toolNameFromMcp(block.name), arguments: {} });
+				{
+					const call: ToolCall = { type: "toolCall", id: block.id, name: toolNameFromMcp(block.name), arguments: {} };
+					this.toolBlocks.set(index, call);
+					// Learner prose streams live instead of appearing only after the
+					// whole response (explanation + question JSON) has been generated.
+					if (call.name === SEND_TO_USER_TOOL) {
+						const contentIndex = this.output.content.length;
+						this.output.content.push(call);
+						this.previews.set(index, contentIndex);
+						this.previewIds.add(call.id);
+						this.stream.push({ type: "toolcall_start", contentIndex, partial: this.output });
+					}
+				}
 				return;
 		}
 	}
@@ -369,6 +405,7 @@ class ClaudeTurn {
 				Object.assign(block, parseToolCallArguments(this.partialJson.get(index) ?? ""));
 				this.partialJson.delete(index);
 				this.toolBlocks.delete(index);
+				this.previews.delete(index);
 				this.intents.push(block);
 				return;
 		}
@@ -394,6 +431,7 @@ class ClaudeTurn {
 	}
 
 	private finish(): void {
+		this.dropUnadmittedPreviews();
 		// Local patch (cli-replay-guard): a reply that TYPED a harness call
 		// ("[tool call quiz] {...}") instead of making it becomes a real call.
 		// The process is killed after this turn, so the next request replays fresh.

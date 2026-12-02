@@ -11,6 +11,19 @@ import type { AssistantMessage, Message, SystemMessage, Tool, ToolResultMessage,
 
 import { toClaudeInput, toStreamJsonLine } from "../src/agent/claude-code/transcript.ts";
 
+
+/** Local patch (cache-friendly-replay): the replay is one block group per
+ *  message, so compare content with adjacent text blocks re-joined. */
+function joined(blocks: ReturnType<typeof toClaudeInput>["userContent"]) {
+	const out: typeof blocks = [];
+	for (const b of blocks) {
+		const last = out[out.length - 1];
+		if (b.type === "text" && last?.type === "text") out[out.length - 1] = { type: "text", text: `${last.text}\n\n${b.text}` };
+		else out.push(b);
+	}
+	return out;
+}
+
 const READ_TOOL: Tool = { name: "read", description: "Read a file", parameters: { type: "object", properties: {} } };
 const WRITE_TOOL: Tool = { name: "write", description: "Write a file", parameters: { type: "object", properties: {} } };
 
@@ -93,7 +106,7 @@ test("history renders user, assistant text, tool call name+JSON args and tool re
 		"[assistant]\nIt has a heading.",
 		"[user]\nsummarise it",
 	].join("\n\n");
-	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
+	assert.deepEqual(joined(toClaudeInput(messages).userContent), [{ type: "text", text: expected }]);
 });
 
 test("error tool results are marked as errors in the replay", () => {
@@ -109,7 +122,7 @@ test("error tool results are marked as errors in the replay", () => {
 		"[tool result read error]\nENOENT",
 		"[user]\nwhy?",
 	].join("\n\n");
-	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
+	assert.deepEqual(joined(toClaudeInput(messages).userContent), [{ type: "text", text: expected }]);
 });
 
 test("images in user and tool-result content become base64 image blocks", () => {
@@ -122,7 +135,7 @@ test("images in user and tool-result content become base64 image blocks", () => 
 		toolResult("screenshot", [{ type: "image", data: "BBBB", mimeType: "image/jpeg" }]),
 		user("compare"),
 	];
-	assert.deepEqual(toClaudeInput(messages).userContent, [
+	assert.deepEqual(joined(toClaudeInput(messages).userContent), [
 		{ type: "text", text: "[user]\nlook" },
 		{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
 		{ type: "text", text: "[tool call screenshot] {}\n\n[tool result screenshot]" },
@@ -138,7 +151,7 @@ test("transcript ending on a tool result renders as history with no trailing use
 		toolResult("read", [{ type: "text", text: "# Notes" }]),
 	];
 	const expected = ["[user]\nopen notes.md", '[tool call read] {"path":"notes.md"}', "[tool result read]\n# Notes"].join("\n\n");
-	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
+	assert.deepEqual(joined(toClaudeInput(messages).userContent), [{ type: "text", text: expected }]);
 });
 
 test("thinking blocks are omitted from replay", () => {
@@ -150,7 +163,7 @@ test("thinking blocks are omitted from replay", () => {
 		]),
 		user("bye"),
 	];
-	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: "[user]\nhi\n\n[assistant]\nHello.\n\n[user]\nbye" }]);
+	assert.deepEqual(joined(toClaudeInput(messages).userContent), [{ type: "text", text: "[user]\nhi\n\n[assistant]\nHello.\n\n[user]\nbye" }]);
 });
 
 test('toStreamJsonLine emits {"type":"user","message":{"role":"user","content":[...]}}', () => {
@@ -158,4 +171,17 @@ test('toStreamJsonLine emits {"type":"user","message":{"role":"user","content":[
 		type: "user",
 		message: { role: "user", content: [{ type: "text", text: "hi" }] },
 	});
+});
+
+test("earlier replay blocks stay byte-identical as the conversation grows (prompt-cache prefix)", () => {
+	const turn1: Message[] = [
+		user("open notes.md"),
+		assistant([{ type: "text", text: "Reading it." }, { type: "toolCall", id: "read-1", name: "read", arguments: { path: "notes.md" } }]),
+		toolResult("read", [{ type: "text", text: "# Notes" }]),
+	];
+	const turn2: Message[] = [...turn1, assistant([{ type: "text", text: "It has a heading." }]), user("summarise it")];
+	const a = toClaudeInput(turn1).userContent;
+	const b = toClaudeInput(turn2).userContent;
+	assert.ok(b.length > a.length);
+	assert.deepEqual(b.slice(0, a.length), a);
 });

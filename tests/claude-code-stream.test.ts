@@ -1618,3 +1618,46 @@ for (const sharedIdentity of [false, true]) test(`two concurrent stream owners k
 	assert.equal(one.calls.length, 1);
 	assert.equal(two.calls.length, 1);
 });
+
+// Local patch (live-prose-preview): send_to_user prose streams while generated.
+async function runPreviewScenario(t: TestContext, scenario: string[]) {
+	const { runClaude } = createFakeRun(t, scenario);
+	const context = normalizeContext({
+		systemPrompt: "You are a tutor.",
+		messages: [{ role: "user", content: "hi", timestamp: 0 }],
+		tools: [
+			{ name: "send_to_user", description: "Output", parameters: { type: "object", properties: {} } },
+			{ name: "get_weather", description: "Weather", parameters: { type: "object", properties: {} } },
+		],
+	});
+	return collectEvents(createClaudeCodeStreamFunction(runClaude)(getModel(), context, { sessionId: SESSION_ID }));
+}
+
+test("send_to_user prose streams as toolcall_start/delta before admission, then settles once", async (t) => {
+	const send = { id: "toolu_send", name: "send_to_user", arguments: { message: "Here is why." } };
+	const weather = { id: "toolu_weather", name: "get_weather", arguments: { city: "Paris" } };
+	// The fake CLI makes MCP calls one at a time, so only the first is admitted in this request.
+	const events = await runPreviewScenario(t, [...toToolUseMessage([weather, send]), callTool(weather), HOLD]);
+	assert.deepEqual(events.map((e) => e.type), ["start", "toolcall_start", "toolcall_delta", "toolcall_start", "toolcall_end", "done"]);
+	const delta = events.find((e) => e.type === "toolcall_delta");
+	assert.ok(delta?.type === "toolcall_delta");
+	assert.equal(delta.delta, JSON.stringify(send.arguments));
+	const start = events.find((e) => e.type === "toolcall_start");
+	assert.ok(start?.type === "toolcall_start");
+	assert.equal(start.contentIndex, 0);
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	// The unadmitted preview is withdrawn from the settled message; only admitted calls execute.
+	assert.deepEqual(done.message.content.map((b) => b.type === "toolCall" ? b.id : b.type), ["toolu_weather"]);
+});
+
+test("a previewed send_to_user that never reaches admission is dropped from the failed message", async (t) => {
+	const send = { id: "toolu_send", name: "send_to_user", arguments: { message: "Half an expl" } };
+	const lines = toToolUseMessage([send]).slice(0, 3);
+	const events = await runPreviewScenario(t, [...lines, exitWith(1, "boom")]);
+	assert.ok(events.some((e) => e.type === "toolcall_delta"));
+	const last = getLastEvent(events);
+	assert.equal(last.type, "error");
+	assert.ok(last.type === "error");
+	assert.equal(last.error.content.some((b) => b.type === "toolCall"), false);
+});

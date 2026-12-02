@@ -81,7 +81,12 @@ function toUserContent(conversation: Message[]): ClaudeContentBlock[] {
 	const [first] = conversation;
 	if (conversation.length === 1 && first?.role === "user") return toUnlabelledBlocks(first.content);
 
-	return toContentBlocks(conversation.flatMap(getReplayParts));
+	// Local patch (cache-friendly-replay): one block group PER MESSAGE instead
+	// of one giant merged text block. Every earlier block then stays
+	// byte-identical from turn to turn, so the API prompt cache (which matches
+	// at block boundaries) reuses the whole earlier transcript instead of
+	// re-reading it uncached on every reply.
+	return conversation.flatMap((message) => toContentBlocks(getReplayParts(message)));
 }
 
 export const REPLAY_TOOL_CALL_RULE =
