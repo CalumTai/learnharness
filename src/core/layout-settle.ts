@@ -1,5 +1,5 @@
 import type { GraphChain, GraphNode, Position } from "./contracts.ts";
-import { incrementalLayout } from "./layout.ts";
+import { estimateLabelBox, incrementalLayout, type LabelBox } from "./layout.ts";
 import { attachImpToCommunities, birthSessionPartition } from "./session-clusters.ts";
 import { deriveView, getGraph } from "./graph.ts";
 
@@ -23,12 +23,18 @@ import { deriveView, getGraph } from "./graph.ts";
  * Server code imports it DIRECTLY; it is never re-exported through
  * src/core/index.ts.
  */
-export function settleGraphLayout(graphStore: {
-	readNodes(): GraphNode[];
-	readChains(): GraphChain[];
-	readPositions(): Record<string, Position>;
-	writePositions(positions: Record<string, Position>): void;
-}): void {
+export function settleGraphLayout(
+	graphStore: {
+		readNodes(): GraphNode[];
+		readChains(): GraphChain[];
+		readPositions(): Record<string, Position>;
+		writePositions(positions: Record<string, Position>): void;
+		readLabelGeometry?(): { labelSize: number; nodeSize: number };
+	},
+	/** Label geometry for the footprint collision (tidy layout patch);
+	 *  absent = no collision, the legacy settle. */
+	labels?: { labelSize: number; nodeSize: number } | null,
+): void {
 	const graph = getGraph(graphStore);
 	if (graph.nodes.length === 0) return;
 	const view = deriveView(graph);
@@ -45,7 +51,22 @@ export function settleGraphLayout(graphStore: {
 	// tick would fight the settle. Unfiltered here (settle pulls every
 	// community, hulls are a canvas-only concern).
 	attachImpToCommunities(communities, graph.nodes, graph.chains);
+	let boxes: Map<string, LabelBox> | undefined;
+	if (labels === undefined) {
+		try {
+			labels = graphStore.readLabelGeometry?.() ?? null;
+		} catch {
+			labels = null; // settings unreadable → legacy settle
+		}
+	}
+	if (labels) {
+		boxes = new Map();
+		for (const node of view.nodes) {
+			boxes.set(node.id, estimateLabelBox(node.name, labels.labelSize, labels.nodeSize, node.id.startsWith("arg_")));
+		}
+	}
 	const next = incrementalLayout(view.nodes, view.edges, previous, {
+		boxes,
 		clusters: communities,
 		logicalEdges: view.logicalEdges,
 		impLinks: view.impLinks,

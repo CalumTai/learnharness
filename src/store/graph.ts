@@ -48,6 +48,8 @@ import type {
 	SessionCheckpoint,
 } from "../core/contracts.ts";
 import type { GraphStore } from "../core/ports.ts";
+import { readRenderSettings } from "./render-settings.ts";
+import { DEFAULT_RENDER_SETTINGS } from "../core/render-settings.ts";
 
 // ─── JSONL primitives ────────────────────────────────────────────────────────
 
@@ -194,6 +196,12 @@ export const graphStore: GraphStore = {
 			? source.extractions
 			: [...(source.extractions ?? []), entry];
 		writeSourceMap(all);
+	},
+
+	// Label geometry for the settle's footprint collision (tidy layout).
+	readLabelGeometry(): { labelSize: number; nodeSize: number } {
+		const settings = readRenderSettings() ?? DEFAULT_RENDER_SETTINGS;
+		return { labelSize: settings.labelSize, nodeSize: settings.nodeSize };
 	},
 
 	// ── the layout ledger (config.POSITIONS_FILE — a JSON map) ──
