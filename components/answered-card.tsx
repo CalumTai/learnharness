@@ -127,7 +127,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answe
 	if (answer.dismissed) {
 		return (
 			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
-				<span className="font-medium">{answer.questionText}</span> — skipped
+				<span className="font-medium">{answer.questionText}</span> — {answer.setAside ? "set aside, the tutor will ask it again" : "skipped"}
 			</div>
 		);
 	}
