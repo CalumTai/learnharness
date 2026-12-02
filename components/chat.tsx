@@ -2750,15 +2750,68 @@ export function DockOverlay({
 	// practice problem owns the dock: shrinking flow space could pin a nearby
 	// learner back to the bottom. Composer mode may give space back.
 	const reserveRef = useRef(0);
-	const offer = useCallback((blockH: number) => {
-		const next = blockH + GRADIENT_H;
-		if (next <= reserveRef.current + 0.5 && pendingRef.current) return;
-		// Stamp growth at the source, including child-only field resizes, so
-		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
-		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
+	// Local patch (no-send-jump): a composer-mode SHRINK (the box clearing
+	// on send, or a question handing the band back) used to land at once,
+	// so at the bottom the browser clamped scrollTop and the thread jumped
+	// up, then the smooth stick-to-bottom pulled it back down when the new
+	// message landed. Now the shrink waits and is paid out only as the
+	// transcript grows (net height never drops, so nothing clamps); if
+	// nothing grows, it lands after a short beat or once the learner has
+	// scrolled away from the bottom.
+	const shrinkRef = useRef<{ to: number; base: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+	const lastOwnedRef = useRef(false);
+	const spacerAndBody = useCallback(() => {
+		const content = scrollRef.current?.firstElementChild as HTMLElement | null | undefined;
+		const spacer = content?.querySelector<HTMLElement>('[data-testid="dock-spacer"]');
+		if (!content) return null;
+		return content.getBoundingClientRect().height - (spacer?.getBoundingClientRect().height ?? reserveRef.current);
+	}, [scrollRef]);
+	const applyReserve = useCallback((next: number) => {
 		reserveRef.current = next;
 		onReserve(next);
 	}, [onReserve]);
+	const cancelShrink = useCallback(() => {
+		if (shrinkRef.current) clearTimeout(shrinkRef.current.timer);
+		shrinkRef.current = null;
+	}, []);
+	const settleShrink = useCallback(() => {
+		const s = shrinkRef.current;
+		cancelShrink();
+		if (s && !pendingRef.current && s.to < reserveRef.current - 0.5) applyReserve(s.to);
+	}, [cancelShrink, applyReserve]);
+	useEffect(() => cancelShrink, [cancelShrink]);
+	const offer = useCallback((blockH: number) => {
+		const next = blockH + GRADIENT_H;
+		const wasOwned = lastOwnedRef.current;
+		lastOwnedRef.current = pendingRef.current;
+		if (next <= reserveRef.current + 0.5 && pendingRef.current) {
+			// A question took the band while a shrink was still deferred: land
+			// it now (down to the question's own height), never strand it.
+			const s = shrinkRef.current;
+			cancelShrink();
+			if (s) { const to = Math.max(s.to, next); if (to < reserveRef.current - 0.5) applyReserve(to); }
+			return;
+		}
+		// Only a composer → composer shrink (the box clearing on send) is
+		// deferred. A question handing the band back (answer submitted)
+		// shrinks at once, as upstream does: deferring that left the tall
+		// question reserve as a big blank tail under the transcript
+		// (Calum, 2026-11-30).
+		if (next < reserveRef.current - 0.5 && !wasOwned) {
+			const base = shrinkRef.current?.base ?? spacerAndBody();
+			if (base === null) { cancelShrink(); applyReserve(next); return; }
+			// Every DockOverlay render re-offers the same height: keep the
+			// first timer so the fallback really fires.
+			if (shrinkRef.current) shrinkRef.current.to = next;
+			else shrinkRef.current = { to: next, base, timer: setTimeout(settleShrink, 800) };
+			return;
+		}
+		cancelShrink();
+		// Stamp growth at the source, including child-only field resizes, so
+		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
+		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
+		applyReserve(next);
+	}, [applyReserve, cancelShrink, settleShrink, spacerAndBody]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:
@@ -2805,10 +2858,20 @@ export function DockOverlay({
 			const h = content.getBoundingClientRect().height;
 			if (h > prevH + 0.5) growthAtRef.current = Date.now();
 			prevH = Math.max(prevH, h);
+			// Local patch (no-send-jump): pay a deferred shrink out of growth.
+			const s = shrinkRef.current;
+			if (!s) return;
+			if (pendingRef.current) { cancelShrink(); return; }
+			const body = spacerAndBody();
+			if (body === null || body <= s.base + 0.5) return;
+			const nextR = Math.max(s.to, reserveRef.current - (body - s.base));
+			s.base = body;
+			if (nextR < reserveRef.current - 0.5) applyReserve(nextR);
+			if (nextR <= s.to + 0.5) cancelShrink();
 		});
 		ro.observe(content);
 		return () => ro.disconnect();
-	}, [scrollRef]);
+	}, [scrollRef, cancelShrink, spacerAndBody, applyReserve]);
 
 	// Wheel over the dock must still scroll the transcript (owner, scroll
 	// round 2): the overlay is a SIBLING of the scroller, so the browser's
@@ -2891,6 +2954,10 @@ export function DockOverlay({
 		const el = scrollRef.current;
 		if (!el) return;
 		const onScroll = () => {
+			// Local patch (no-send-jump): once the learner is farther from the
+			// bottom than the deferred shrink, it can land without a clamp.
+			const s = shrinkRef.current;
+			if (s && el.scrollHeight - el.clientHeight - el.scrollTop >= reserveRef.current - s.to) settleShrink();
 			if (!pendingRef.current) return;
 			// Resize mute (owner, resize round): a geometry change re-clamps
 			// scrollTop and the browser emits the clamp as a scroll event —
@@ -2917,7 +2984,7 @@ export function DockOverlay({
 		};
 		el.addEventListener("scroll", onScroll, { passive: true });
 		return () => el.removeEventListener("scroll", onScroll);
-	}, [scrollRef, scrollToBottom]);
+	}, [scrollRef, scrollToBottom, settleShrink]);
 
 	// The settled block height (gradient excluded), offered to the spacer.
 	// Only ever called with NATURAL heights — never the animated mid-morph
