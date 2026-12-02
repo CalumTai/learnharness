@@ -163,6 +163,16 @@ export function sendToUserText(block: unknown): string | undefined {
 	return typeof message === "string" && message.trim() ? message : undefined;
 }
 
+/** True when `text` is already shown by an earlier prose block of the same
+ * message. Models sometimes write their whole reply as plain text and then
+ * pass the same words to send_to_user, so the learner saw it twice. A prefix
+ * also counts, so a still-streaming copy never flashes up underneath. */
+export function repeatsEarlierProse(text: string, earlier: readonly string[]): boolean {
+	const t = text.trim();
+	if (t.length < 40) return false;
+	return earlier.some((e) => e.trim().startsWith(t));
+}
+
 /** Learner-facing prose, in content order. Only the explicit output tool
  * joins ordinary text here — thinking and all other tool inputs stay out.
  * Shared by coverage/extraction and Markdown; native history stays intact. */
@@ -174,7 +184,7 @@ export function userFacingTextOf(content: unknown, failedOutputCalls?: ReadonlyS
 		if (!block || typeof block !== "object") continue;
 		if (block.type === "toolCall" && failedOutputCalls?.has(block.id)) continue;
 		const text = block.type === "text" ? block.text : sendToUserText(block);
-		if (typeof text === "string" && text.trim()) out.push(text);
+		if (typeof text === "string" && text.trim() && !repeatsEarlierProse(text, out)) out.push(text);
 	}
 	return out;
 }
