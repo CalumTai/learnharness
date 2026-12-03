@@ -92,6 +92,12 @@ contextBridge.exposeInMainWorld("lh", {
 		engines: () => ipcRenderer.invoke("lh:wispr", "engines"),
 		use: (name) => ipcRenderer.invoke("lh:wispr", name === "Handy" ? "use-handy" : "use-wispr"),
 	},
+	// LOCAL PATCH (phone-mode): fixed ops only.
+	phone: {
+		status: () => ipcRenderer.invoke("lh:phone", "status"),
+		start: () => ipcRenderer.invoke("lh:phone", "start"),
+		stop: () => ipcRenderer.invoke("lh:phone", "stop"),
+	},
 	expandWindow: () => ipcRenderer.send("lh:expand-window"),
 	setAppearance: (a) => ipcRenderer.send("lh:appearance", a),
 	onZoom: (cb) => {
