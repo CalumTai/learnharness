@@ -324,16 +324,20 @@ export function keptIndexFor(messages: readonly LhMessage[], marker: LhMarkerMes
 
 // ─── the summarizer input (pi's mirror: labeled text, truncated results) ─────
 
-/** A learner message as text. Content is a string, or blocks when the
- * learner sent an image: text blocks keep their text, an image becomes a
- * placeholder (its bytes mean nothing to the summarizer). */
-function learnerText(content: unknown): string {
-	if (typeof content === "string") return content;
+function userContentToSummaryText(content: unknown): string {
+	if (typeof content === "string") return citationsToReadableText(content);
 	if (!Array.isArray(content)) return "";
-	return content
-		.map((block: { type?: string; text?: unknown }) => block?.type === "text" && typeof block.text === "string" ? block.text : block?.type === "image" ? "(image)" : "")
-		.filter(Boolean)
-		.join("\n");
+	const parts: string[] = [];
+	for (const block of content as Array<string | { type?: string; text?: string }>) {
+		if (typeof block === "string") {
+			if (block) parts.push(citationsToReadableText(block));
+		} else if (block?.type === "text" && typeof block.text === "string" && block.text) {
+			parts.push(citationsToReadableText(block.text));
+		} else if (block?.type === "image") {
+			parts.push("[image]");
+		}
+	}
+	return parts.join("\n");
 }
 
 /** Serialize a message span as labeled text for the summarizer. Tool
@@ -344,7 +348,7 @@ export function serializeForSummary(messages: readonly LhMessage[]): string {
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
 		if (role === "user") {
-			lines.push(`[LEARNER] ${citationsToReadableText(learnerText((m as { content: unknown }).content))}`);
+			lines.push(`[LEARNER] ${userContentToSummaryText((m as { content?: unknown }).content)}`);
 		} else if (role === "assistant") {
 			const assistant = m as AssistantMessage;
 			const blocks: string[] = [];

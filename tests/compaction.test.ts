@@ -11,6 +11,7 @@ import {
 	keptIndexFor,
 	newCompactionMarker,
 	newUserMessage,
+	newUserSteer,
 	planTreeToText,
 	serializeForSummary,
 	serializeCitation,
@@ -474,17 +475,6 @@ describe("toLlmMessages carries the leading system message (request chrome)", ()
 	});
 });
 
-describe("serializeForSummary with block content", () => {
-	it("serializes a learner message made of blocks instead of throwing", () => {
-		const image = { id: "u1", role: "user", content: [{ type: "image", data: "AAAA", mimeType: "image/png" }], timestamp: 1 };
-		const mixed = { id: "u2", role: "user", content: [{ type: "text", text: "what is this?" }, { type: "image", data: "AAAA", mimeType: "image/png" }], timestamp: 2 };
-		const text = serializeForSummary([image, mixed] as never);
-		assert.match(text, /\[LEARNER\] \(image\)/);
-		assert.match(text, /\[LEARNER\] what is this\?\n\(image\)/);
-		assert.ok(!text.includes("AAAA"));
-	});
-});
-
 describe("tutor citations leaving the record", () => {
 	const link = serializeCitation({ version: 1, chatId: "c", messageId: "m", text: "x y", start: 0, end: 3, prefix: "", suffix: "" });
 
@@ -506,5 +496,25 @@ describe("tutor citations leaving the record", () => {
 		const text = serializeForSummary([newUserMessage(`see ${link}`)]);
 		assert.ok(text.includes("[LEARNER] see \n\n> Tutor quote:\n> x y"));
 		assert.ok(!text.includes("lh-citation:"));
+	});
+
+	it("serializes image-bearing learner messages without crashing or leaking base64", () => {
+		const image = { type: "image" as const, data: "BASE64DATA", mimeType: "image/png" };
+		const text = serializeForSummary([newUserMessage(`see ${link}`, [image])]);
+		assert.ok(text.includes("[LEARNER] see \n\n> Tutor quote:\n> x y"));
+		assert.ok(text.includes("[image]"));
+		assert.ok(!text.includes("BASE64DATA"));
+		assert.ok(!text.includes("lh-citation:"));
+	});
+
+	it("serializes image-only learner messages and image-bearing steers", () => {
+		const image = { type: "image" as const, data: "BASE64DATA", mimeType: "image/png" };
+		const text = serializeForSummary([
+			newUserMessage("", [image]),
+			newUserSteer("check", "steer_1", [image]),
+		]);
+		assert.ok(text.includes("[LEARNER] [image]"));
+		assert.ok(text.includes("[LEARNER] check\n[image]"));
+		assert.ok(!text.includes("BASE64DATA"));
 	});
 });

@@ -30,7 +30,7 @@ import { REFUSAL_MESSAGE, refusalMessage } from "../refusal-details.ts";
 import { CliSessions, freshLaunch, type CliLaunch } from "./cli-sessions.ts";
 import { offerWorkerContinuation } from "../worker-request-admission.ts";
 import { ClaudeLaunchError, createClaudeLauncher } from "./launch.ts";
-import { parseCliLine, type CliBlock, type CliEvent, type CliUsage } from "./cli-events.ts";
+import { parseCliLine, type CliBlock, type CliEvent, type CliStopDetails, type CliUsage } from "./cli-events.ts";
 import { CLI_CWD_PREFIX, ClaudeCodeError } from "./constants.ts";
 import { ContextWindowProbe } from "./context-window.ts";
 import { addLiveProcess, getLiveProcess, removeLiveProcess, type LiveProcess } from "./live-processes.ts";
@@ -74,6 +74,7 @@ const STOP_REASONS: Record<string, StopReason> = {
 const ABORT_MESSAGE = "Request was aborted";
 const START_FAILED_MESSAGE = "claude CLI failed to start";
 const NO_STOP_REASON_MESSAGE = "claude CLI ended the message without a stop reason";
+const NOT_STREAMED_MESSAGE = "claude CLI finished without streaming its response";
 const NOT_SIGNED_IN_ERROR = "authentication_failed";
 
 export function toEffort(level: ThinkingLevel | undefined): AnthropicEffort {
@@ -147,14 +148,28 @@ function getAssistantErrorMessage(error: string, text: string): string {
 	return error === NOT_SIGNED_IN_ERROR ? ClaudeCodeError.NotSignedIn : text || error;
 }
 
+function formatRefusalMessage(details?: CliStopDetails): string {
+	const category = details?.category?.trim();
+	const explanation = details?.explanation?.trim();
+	const label = category ? `${REFUSAL_MESSAGE} (${category})` : REFUSAL_MESSAGE;
+	return explanation ? `${label}: ${explanation}` : label;
+}
+
 class ClaudeTurn {
 	private readonly output: AssistantMessage & Pick<LhMessage, "cliContextWindow">;
 	private readonly contentIndexes = new Map<number, number>();
 	private readonly partialJson = new Map<number, string>();
 	private readonly toolBlocks = new Map<number, ToolCall>();
 	private readonly intents: ToolCall[] = [];
+	/** Where the current CLI message began, so an abandoned attempt can be rolled back. */
+	private messageStart: { content: number; intents: number; stopReason: StopReason } = { content: 0, intents: 0, stopReason: "pending" };
+	private refusalDetails: CliStopDetails | undefined;
+	private messageOpen = false;
+	private assistantRefused = false;
 	/** The current message called a harness tool by its bare name; the CLI rejects that call itself. */
 	skippedBareCall = false;
+	/** The CLI abandoned the last message and has not started its retry yet. */
+	awaitingRetry = false;
 	started = false;
 	finished = false;
 
@@ -169,9 +184,20 @@ class ClaudeTurn {
 	handle(event: CliEvent): void {
 		if (this.finished) return;
 
+		// An explicit assistant refusal is terminal. Allow the current stream's final
+		// usage and block closures to arrive, but never advance to another message.
+		if (this.assistantRefused && (event.type === "messageStart" || event.type === "messageAbandoned" || event.type === "resultError" || event.type === "resultSuccess")) {
+			this.finish();
+			return;
+		}
+
 		switch (event.type) {
 			case "messageStart":
+				this.messageOpen = true;
 				this.skippedBareCall = false;
+				this.awaitingRetry = false;
+				this.refusalDetails = undefined;
+				this.messageStart = { content: this.output.content.length, intents: this.intents.length, stopReason: this.output.stopReason };
 				this.updateUsage(event.usage);
 				this.start();
 				return;
@@ -223,22 +249,42 @@ class ClaudeTurn {
 
 			case "messageDelta":
 				this.updateUsage(event.usage);
-				if (event.stopReason) this.setStopReason(event.stopReason);
-				if (event.stopReason === "refusal") this.output.errorMessage = refusalMessage(event.stopDetails);
+				if (event.stopDetails) this.refusalDetails = { ...this.refusalDetails, ...event.stopDetails };
+				if (event.stopReason && !this.assistantRefused) this.setStopReason(event.stopReason);
 				return;
 
 			case "messageStop":
+				this.messageOpen = false;
 				// Tool intent is not execution admission. The process publishes only
 				// calls that actually reach the authenticated MCP bridge.
 				if (this.output.stopReason !== "toolUse") this.finish();
+				return;
+
+			case "messageAbandoned":
+				this.abandonMessage();
 				return;
 
 			case "assistantError":
 				this.fail(getAssistantErrorMessage(event.error, event.text), "error");
 				return;
 
+			case "assistantRefusal":
+				if (event.stopDetails) this.refusalDetails = { ...this.refusalDetails, ...event.stopDetails };
+				this.assistantRefused = true;
+				this.output.stopReason = "error";
+				// Complete assistant lines can precede message_delta and message_stop.
+				// A non-streamed refusal, on the other hand, needs no stream terminator.
+				if (!this.messageOpen) this.finish();
+				return;
+
 			case "resultError":
 				this.fail(event.text, "error");
+				return;
+
+			case "resultSuccess":
+				// The turn is still open, so the CLI answered without streaming: its non-streaming fallback
+				// sends one whole assistant line that this parser does not read.
+				this.fail(NOT_STREAMED_MESSAGE, "error");
 				return;
 		}
 	}
@@ -275,6 +321,20 @@ class ClaudeTurn {
 		this.stream.end();
 	}
 
+	/** Drop the abandoned attempt; the CLI's retried message streams the whole response again. */
+	private abandonMessage(): void {
+		this.messageOpen = false;
+		this.output.content.splice(this.messageStart.content);
+		this.intents.splice(this.messageStart.intents);
+		this.output.stopReason = this.messageStart.stopReason;
+		delete this.output.errorMessage;
+		this.refusalDetails = undefined;
+		this.contentIndexes.clear();
+		this.partialJson.clear();
+		this.toolBlocks.clear();
+		this.awaitingRetry = true;
+	}
+
 	private start(): void {
 		if (this.started) return;
 
@@ -287,15 +347,25 @@ class ClaudeTurn {
 		this.contentIndexes.set(index, contentIndex);
 
 		switch (block.type) {
-			case "text":
-				this.output.content.push({ type: "text", text: "" });
+			case "text": {
+				const initialText = block.text ?? "";
+				this.output.content.push({ type: "text", text: initialText });
 				this.stream.push({ type: "text_start", contentIndex, partial: this.output });
+				if (initialText.length > 0) {
+					this.stream.push({ type: "text_delta", contentIndex, delta: initialText, partial: this.output });
+				}
 				return;
+			}
 
-			case "thinking":
-				this.output.content.push({ type: "thinking", thinking: "" });
+			case "thinking": {
+				const initialThinking = block.thinking ?? "";
+				this.output.content.push({ type: "thinking", thinking: initialThinking });
 				this.stream.push({ type: "thinking_start", contentIndex, partial: this.output });
+				if (initialThinking.length > 0) {
+					this.stream.push({ type: "thinking_delta", contentIndex, delta: initialThinking, partial: this.output });
+				}
 				return;
+			}
 
 			case "toolUse":
 				if (!block.name.startsWith(`mcp__${BRIDGE_SERVER_NAME}__`)) {
@@ -367,7 +437,17 @@ class ClaudeTurn {
 		this.output.stopReason = mapped;
 	}
 
+	endOnClose(message: string): void {
+		if (this.assistantRefused) this.finish();
+		else this.fail(message, "error");
+	}
+
 	private finish(): void {
+		if (this.finished) return;
+		if (this.assistantRefused) {
+			this.fail(formatRefusalMessage(this.refusalDetails), "error");
+			return;
+		}
 		// Local patch (cli-replay-guard): a reply that TYPED a harness call
 		// ("[tool call quiz] {...}") instead of making it becomes a real call.
 		// The process is killed after this turn, so the next request replays fresh.
@@ -389,7 +469,7 @@ class ClaudeTurn {
 		const { stopReason } = this.output;
 
 		if (stopReason === "error") {
-			this.fail(this.output.errorMessage ?? REFUSAL_MESSAGE, "error");
+			this.fail(this.output.errorMessage ?? formatRefusalMessage(this.refusalDetails), "error");
 			return;
 		}
 
@@ -578,7 +658,12 @@ class ClaudeProcess implements LiveProcess {
 
 	/** Only authenticated MCP requests, never stdout intent alone, admit side effects. */
 	flushAdmissions(): void {
-		if (this.stopping || this.turn.finished || !this.sourceComplete) return;
+		if (this.stopping || this.turn.finished) return;
+		if (this.turn.awaitingRetry && this.bridge.getPendingToolCalls().length > 0) {
+			this.fail("claude CLI called a tool from a response it did not stream");
+			return;
+		}
+		if (!this.sourceComplete) return;
 		const pending = this.bridge.getPendingToolCalls();
 		if (pending.length === 0) return;
 		const calls: ToolCall[] = [];
@@ -698,7 +783,7 @@ class ClaudeProcess implements LiveProcess {
 		if (!this.pendingError || !this.workerOwner) this.setSignal(undefined);
 		if (this.stderr.trim()) console.error("claude CLI stderr:", this.stderr.trim());
 		if (this.onResumeFailed && !this.turn.started) this.handOff(message);
-		else if (!this.handedOff) this.turn.fail(message, "error");
+		else if (!this.handedOff) this.turn.endOnClose(message);
 		removeTurnResources(this.bridge, this.files).catch((error: unknown) => {
 			console.error("claude CLI cleanup failed:", error);
 		});
