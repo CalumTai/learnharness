@@ -67,12 +67,13 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
+import { GraphGroupsControl, useDisplayGroups } from "@/components/graph-groups";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
 import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, SparklesIcon, WaypointsIcon } from "lucide-react";
-import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
+import { applyDisplayGroups, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
@@ -838,6 +839,7 @@ export function GraphChromeRow({
 	changeSettings,
 	onOpenChains,
 	onTidy,
+	groupsControl,
 	tidyProgress = null,
 }: {
 	isEmpty: boolean;
@@ -856,6 +858,8 @@ export function GraphChromeRow({
 	onOpenChains: () => void;
 	/** Re-lays the graph out tidily (tidy layout patch). Absent = no button. */
 	onTidy?: () => void;
+	/** LOCAL PATCH (graph-groups): the Groups control, shown after Tidy. */
+	groupsControl?: React.ReactNode;
 	/** 0..1 while a tidy runs, else null. */
 	tidyProgress?: number | null;
 }) {
@@ -918,6 +922,7 @@ export function GraphChromeRow({
 					</Hint>
 				</div>
 			)}
+			{!isEmpty && groupsControl}
 			{/* Import notes — its own container (36px, header band); ALWAYS
 			    rendered (the empty-graph ruling above — the entry point). */}
 			<NotesImportControl importing={importing} onImportFiles={onImportFiles} />
@@ -1096,6 +1101,8 @@ export function GraphView({
 	// surviving sources sits in a ticked folder (subfolders included when
 	// ticked). Search and folder filter both apply.
 	const { directory: sourceDirectoryState } = useSourceDirectory(true);
+	// LOCAL PATCH (graph-groups)
+	const displayGroups = useDisplayGroups();
 	const organization = sourceDirectoryState?.organization;
 	const { selected: folderSelection, setSelected: setFolderSelection } = useGraphFolderSelection(organization);
 	const listedFolders = useMemo(() => {
@@ -1478,7 +1485,9 @@ export function GraphView({
 			edges: snapshot.edges.map((e) => ({ from: e.from, to: e.to })),
 			logicalEdges: snapshot.logicalEdges.map((e) => ({ from: e.from, to: e.to })),
 			impLinks: snapshot.impLinks,
-			clusters: snapshot.clusters.map((c) => ({ id: c.id, label: c.label, members: c.members })),
+			// LOCAL PATCH (graph-groups): display groups merge session regions
+			// here, in the canvas feed only.
+			clusters: applyDisplayGroups(snapshot.clusters, displayGroups.state),
 			colors: {
 				node: tokenHex(NODE_COLOR_TOKEN),
 				edge: tokenHex("--muted-foreground"),
@@ -1489,7 +1498,7 @@ export function GraphView({
 			// Match the app typography (Geist via the body's stack).
 			fontFamily: getComputedStyle(document.body).fontFamily,
 		});
-	}, [snapshot, isEmpty, resolvedMode, colors]);
+	}, [snapshot, isEmpty, resolvedMode, colors, displayGroups.state]);
 
 	// Tidy layout (local patch, 2026-11-30): the renderer re-lays the
 	// graph out; the result also patches the snapshot's ledger copy in
@@ -1712,6 +1721,15 @@ export function GraphView({
 					onOpenChains={() => setChainsOpen(true)}
 					onTidy={() => void runTidy()}
 					tidyProgress={tidyProgress}
+					groupsControl={snapshot ? (
+						<GraphGroupsControl
+							state={displayGroups.state}
+							onChange={displayGroups.save}
+							sessions={snapshot.clusters.map((c) => ({ id: c.id, label: c.label, size: c.members.length }))}
+							folders={organization?.folders}
+							placements={organization?.placements}
+						/>
+					) : null}
 				/>
 			</div>
 

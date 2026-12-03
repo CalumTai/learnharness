@@ -114,6 +114,8 @@ export interface CanvasCluster {
 	id: string;
 	label: string | null;
 	members: string[];
+	/** LOCAL PATCH (graph-groups): a fixed hue (display groups); else from the id. */
+	hue?: number;
 }
 
 /** Cluster region + label lightness (HSL %), per rendered mode — the
@@ -487,6 +489,37 @@ export function declutterLabels(
 	return pos;
 }
 
+/** LOCAL PATCH (graph-groups): region labels at the original size until
+ *  they crowd. All labels share one size: the user's cluster-label size
+ *  while they fit (small overlaps are nudged apart, as before), and only
+ *  when zooming out packs them so close that nudging can't separate them do
+ *  they all shrink together, down to MIN_LABEL_PX. No label is ever hidden.
+ *  Input boxes are screen px at the reference size `base`. */
+export const MIN_LABEL_PX = 6;
+/** Share of two labels' combined size that may overlap and still be nudged
+ *  apart at full size (beyond that, they shrink). */
+const NUDGE_SHARE = 0.3;
+export function labelLayout<T extends { x: number; y: number; w: number; lines: number; rScreen: number; n: number }>(
+	items: readonly T[],
+	base: number,
+	lineHeight: number,
+): { item: T; x: number; y: number; scale: number }[] {
+	const live = items.filter((i) => i.w > 0 && i.lines > 0);
+	if (base <= 0 || live.length === 0) return [];
+	const hOf = (i: T) => i.lines * base * lineHeight;
+	let scale = 1;
+	for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
+		const A = live[a]!, B = live[b]!;
+		// Largest s at which the pair overlaps by no more than the nudge can fix.
+		const sx = (2 * Math.abs(A.x - B.x)) / ((1 - NUDGE_SHARE) * (A.w + B.w));
+		const sy = (2 * Math.abs(A.y - B.y)) / ((1 - NUDGE_SHARE) * (hOf(A) + hOf(B)));
+		scale = Math.min(scale, Math.max(sx, sy));
+	}
+	scale = Math.min(1, Math.max(scale, MIN_LABEL_PX / base));
+	const spots = declutterLabels(live.map((i) => ({ x: i.x, y: i.y, w: i.w * scale + 10, h: hOf(i) * scale + 4 })));
+	return live.map((item, k) => ({ item, x: spots[k]!.x, y: spots[k]!.y, scale }));
+}
+
 /** The camera transform that frames `bbox` in a w×h viewport with padding. */
 export function fitTransform(
 	bbox: { minX: number; maxX: number; minY: number; maxY: number },
@@ -711,7 +744,7 @@ export class GraphCanvasRenderer {
 	/** World rect the bitmap covers (drawImage target coords). */
 	private regionRect: { minX: number; minY: number; w: number; h: number } | null = null;
 	/** Region labels: cluster centroid + hue, computed at splat build. */
-	private regionMeta: { id: string; label: string | null; lines: string[] | null; cx: number; cy: number; hue: number; w?: number }[] = [];
+	private regionMeta: { id: string; label: string | null; lines: string[] | null; cx: number; cy: number; hue: number; w?: number; r?: number; n?: number }[] = [];
 	private regionTuning: RegionTuning = DEFAULT_REGION_TUNING;
 	private physicsTuning: PhysicsTuning = DEFAULT_PHYSICS_TUNING;
 	/** Gravity center for the live sim (graph bbox centroid at setData). */
@@ -1694,6 +1727,7 @@ export class GraphCanvasRenderer {
 			let members = 0;
 			let sumX = 0;
 			let sumY = 0;
+			let sumSq = 0;
 			for (const id of cluster.members) {
 				if (!isVisible(id)) continue;
 				const n = this.nodeById.get(id);
@@ -1701,15 +1735,22 @@ export class GraphCanvasRenderer {
 				members++;
 				sumX += n.x;
 				sumY += n.y;
+				sumSq += n.x * n.x + n.y * n.y;
 			}
 			if (members > 0) {
+				const cx = sumX / members;
+				const cy = sumY / members;
 				this.regionMeta.push({
 					id: cluster.id,
 					label: cluster.label || null,
-					cx: sumX / members,
-					cy: sumY / members,
-					hue: clusterHue(cluster.id),
+					cx,
+					cy,
+					hue: cluster.hue ?? clusterHue(cluster.id),
 					lines: null,
+					// LOCAL PATCH (graph-groups): the region's rms radius (world)
+					// and size, for zoom-scaled labels and label priority.
+					r: Math.sqrt(Math.max(0, sumSq / members - cx * cx - cy * cy)),
+					n: members,
 				});
 			}
 		});
@@ -1794,7 +1835,7 @@ export class GraphCanvasRenderer {
 		// — they double-counted where nodes sit on edges (user-identified
 		// hot spots, when clusters were edge-based).
 		data.clusters.forEach((cluster, ci) => {
-			const hue = clusterHue(cluster.id);
+			const hue = cluster.hue ?? clusterHue(cluster.id);
 			// Full-opacity strokes: alpha is applied ONCE at the very end
 			// (dilate at 1 → blur → scale by edgeAlpha). Baking per-stroke
 			// alpha in here made source-over stacking ACCUMULATE it — an
@@ -2014,34 +2055,40 @@ export class GraphCanvasRenderer {
 		if (settings.clusterLabels && regionAlpha > 0.01) {
 			ctx.save();
 			ctx.globalAlpha = regionAlpha;
-			ctx.font = `${LABEL_WEIGHT} ${settings.clusterLabelSize / k}px ${data.fontFamily}`;
 			ctx.textAlign = "center";
 			ctx.textBaseline = "middle";
-			// Screen px ÷ k = world units — the lines stay evenly spaced
-			// at a constant on-screen pitch at any zoom.
-			const lineH = (settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT) / k;
-			// Declutter (tidy patch, 2026-11-30): labels are screen-fixed,
-			// so whether two overlap depends on the zoom — separate their
-			// screen boxes (pan-invariant: world × k) and draw each at its
-			// nudged spot.
-			const shown = this.regionMeta.filter((rm) => rm.lines);
-			const spots = declutterLabels(
-				shown.map((rm) => ({
+			// LOCAL PATCH (graph-groups): region labels scale with the zoom.
+			// Each label's on-screen size follows its region's on-screen size
+			// (capped at the user's cluster-label size), so zooming out shrinks
+			// the names with the graph instead of piling fixed-size text on
+			// top of it. Labels too small to read are dropped, and where two
+			// would still collide the bigger region's name wins; the rest
+			// come back as you zoom in.
+			const base = settings.clusterLabelSize;
+			const placed = labelLayout(
+				this.regionMeta.filter((rm) => rm.lines).map((rm) => ({
+					rm,
 					x: rm.cx * k,
 					y: rm.cy * k,
-					w: (rm.w ?? 0) + 10,
-					h: rm.lines!.length * settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT + 4,
+					w: rm.w ?? 0,
+					lines: rm.lines!.length,
+					rScreen: Math.max(rm.r ?? 0, this.world.nodeR * 4) * k,
+					n: rm.n ?? 1,
 				})),
+				base,
+				REGION_LABEL_LINE_HEIGHT,
 			);
-			shown.forEach((rm, j) => {
-				ctx.fillStyle = `hsla(${rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
-				const firstOffset = (-(rm.lines!.length - 1) / 2) * lineH;
-				const x = spots[j]!.x / k;
-				const y = spots[j]!.y / k;
-				for (let i = 0; i < rm.lines!.length; i++) {
-					ctx.fillText(rm.lines![i]!, x, y + firstOffset + i * lineH);
-				}
-			});
+			for (const p of placed) {
+				const px = base * p.scale;
+				const lineH = (px * REGION_LABEL_LINE_HEIGHT) / k;
+				ctx.font = `${LABEL_WEIGHT} ${px / k}px ${data.fontFamily}`;
+				ctx.fillStyle = `hsla(${p.item.rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
+				const lines = p.item.rm.lines!;
+				const firstOffset = (-(lines.length - 1) / 2) * lineH;
+				const x = p.x / k;
+				const y = p.y / k;
+				for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i]!, x, y + firstOffset + i * lineH);
+			}
 			ctx.restore();
 		}
 	}
