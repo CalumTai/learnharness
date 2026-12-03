@@ -36,6 +36,7 @@ export * from "./events.ts";
 // client bundle (verified 2026-09-13: chunks contained it while this
 // line existed). Same logic as layout-settle.ts below.
 export * from "./layout.ts";
+export * from "./layout-tidy.ts";
 export * from "./plan-tree.ts";
 export * from "./phases.ts";
 export * from "./pending.ts";
@@ -111,3 +112,7 @@ export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
 export * from "./orchestration.ts";
+// LOCAL PATCH (graph-groups)
+export * from "./display-groups.ts";
+// LOCAL PATCH (instant-open)
+export * from "./instant-open.ts";

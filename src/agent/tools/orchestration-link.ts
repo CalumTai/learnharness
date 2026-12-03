@@ -1,0 +1,78 @@
+import { Type } from "typebox";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { serverExecute } from "../tool-execute.ts";
+import { ASK_ORCHESTRATOR_TOOL, MESSAGE_ORCHESTRATOR_TOOL, MESSAGE_SESSION_TOOL, READ_SESSION_TOOL } from "../../core/orchestration.ts";
+
+/** LOCAL PATCH (orchestrator-link): tools that let a folder's orchestrator
+ * and its sessions read each other and exchange notes. The server closes
+ * over the chat id; these only shape the calls. */
+
+export interface LinkCallbacks {
+	role: "orchestrator" | "session";
+	readSession: (input: { session: string; page?: number; query?: string }) => string;
+	askOrchestrator?: (input: { question: string }) => string;
+	messageOrchestrator?: (input: { message: string }) => string;
+	messageSession?: (input: { session: string; message?: string; brief?: string }) => string;
+}
+
+function wrap<T>(run: (input: T) => string) {
+	return async (input: T) => {
+		try { return run(input); }
+		catch (error) { return { ok: false, error: (error as Error).message }; }
+	};
+}
+
+const readSchema = Type.Object({
+	session: Type.String({ description: "The session: its session id (from the coverage sections in your prompt) or its title." }),
+	page: Type.Optional(Type.Integer({ minimum: 1, description: "Transcript page, 1 = the beginning. Each page is about 30,000 characters." })),
+	query: Type.Optional(Type.String({ description: "Words to search for. Returns the matching parts of the transcript instead of a page." })),
+});
+
+const askSchema = Type.Object({
+	question: Type.String({ description: "What you (or the learner) want to know from the orchestrator, e.g. \"What will the session after this one cover?\"" }),
+});
+
+const noteSchema = Type.Object({
+	message: Type.String({ description: "The note, written for the orchestrator. Self-contained, one short paragraph." }),
+});
+
+const messageSessionSchema = Type.Object({
+	session: Type.String({ description: "The session: its session id (from the coverage overview) or its title." }),
+	message: Type.Optional(Type.String({ description: "A note for that session's tutor, e.g. what another session already covered, what to skip, or what the learner asked for." })),
+	brief: Type.Optional(Type.String({ description: "The session's COMPLETE new brief (replaces the old one). Omit to keep it. Empty string clears it." })),
+});
+
+export function orchestrationLinkTools(cb: LinkCallbacks): AgentTool<any>[] {
+	const tools: AgentTool<any>[] = [{
+		name: READ_SESSION_TOOL,
+		label: READ_SESSION_TOOL,
+		description: "Read another session in this folder: its brief, teaching map with progress, and its actual transcript (the learner's words, the tutor's explanations, questions and how they were answered). Page through it, or pass a query to get only the matching parts.",
+		parameters: readSchema,
+		execute: serverExecute(READ_SESSION_TOOL, readSchema, wrap(cb.readSession)),
+	}];
+	if (cb.role === "session" && cb.askOrchestrator && cb.messageOrchestrator) {
+		tools.push({
+			name: ASK_ORCHESTRATOR_TOOL,
+			label: ASK_ORCHESTRATOR_TOOL,
+			description: "Ask this folder's orchestrator about the course: the full plan with every session's brief, the folder instructions, and the orchestrator's whole conversation with the learner come back for you to answer from. Use it when the learner asks about course structure, what another or a later session covers, or something they told the orchestrator. The question is also passed on to the orchestrator.",
+			parameters: askSchema,
+			execute: serverExecute(ASK_ORCHESTRATOR_TOOL, askSchema, wrap(cb.askOrchestrator)),
+		}, {
+			name: MESSAGE_ORCHESTRATOR_TOOL,
+			label: MESSAGE_ORCHESTRATOR_TOOL,
+			description: "Send a short note to this folder's orchestrator, which plans the sessions: e.g. the learner wants a topic added to a later session, this session covered something beyond its brief, or the learner is struggling with a prerequisite another session should revisit.",
+			parameters: noteSchema,
+			execute: serverExecute(MESSAGE_ORCHESTRATOR_TOOL, noteSchema, wrap(cb.messageOrchestrator)),
+		});
+	}
+	if (cb.role === "orchestrator" && cb.messageSession) {
+		tools.push({
+			name: MESSAGE_SESSION_TOOL,
+			label: MESSAGE_SESSION_TOOL,
+			description: "Leave a note for one session's tutor and/or replace its brief, to steer what it covers (e.g. skip what another session already taught, or add what the learner asked for). The tutor sees it from its next reply; nothing is started.",
+			parameters: messageSessionSchema,
+			execute: serverExecute(MESSAGE_SESSION_TOOL, messageSessionSchema, wrap(cb.messageSession)),
+		});
+	}
+	return tools;
+}

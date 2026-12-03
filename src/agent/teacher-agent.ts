@@ -20,8 +20,9 @@ import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
-import { proposeThreadsTool, startThreadTool, updateFolderSettingsTool } from "./tools/propose-threads.ts";
+import { manageFoldersTool, moveSessionTool, proposeThreadsTool, startThreadTool, updateFolderSettingsTool } from "./tools/propose-threads.ts";
 import { ORCHESTRATOR_PROMPT } from "../core/orchestration.ts";
+import { orchestrationLinkTools, type LinkCallbacks } from "./tools/orchestration-link.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
@@ -161,7 +162,7 @@ export interface AgentBuildOptions {
 	 * instructions + thread brief (appended to the system prompt), and
 	 * whether this chat is a folder orchestrator (prober kind only: its own
 	 * base prompt, no probing/quiz tools, plus propose_threads). */
-	folderLayer?: { instructions: readonly string[]; orchestrator: boolean; saveFolderSettings?: Parameters<typeof updateFolderSettingsTool>[0]; startThread?: Parameters<typeof startThreadTool>[0] };
+	folderLayer?: { instructions: readonly string[]; orchestrator: boolean; saveFolderSettings?: Parameters<typeof updateFolderSettingsTool>[0]; startThread?: Parameters<typeof startThreadTool>[0]; manageFolders?: Parameters<typeof manageFoldersTool>[0]; moveSession?: Parameters<typeof moveSessionTool>[0]; link?: LinkCallbacks };
 }
 
 /**
@@ -229,7 +230,15 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		const probing = new Set(["probe_done", "quiz", "probe", "explain", "recall"]);
 		tools = [...tools.filter((tool) => !probing.has(tool.name)), proposeThreadsTool as AgentTool<any>,
 			...(opts.folderLayer?.saveFolderSettings ? [updateFolderSettingsTool(opts.folderLayer.saveFolderSettings) as AgentTool<any>] : []),
-			...(opts.folderLayer?.startThread ? [startThreadTool(opts.folderLayer.startThread) as AgentTool<any>] : [])];
+			...(opts.folderLayer?.startThread ? [startThreadTool(opts.folderLayer.startThread) as AgentTool<any>] : []),
+			...(opts.folderLayer?.manageFolders ? [manageFoldersTool(opts.folderLayer.manageFolders) as AgentTool<any>] : []),
+			...(opts.folderLayer?.moveSession ? [moveSessionTool(opts.folderLayer.moveSession) as AgentTool<any>] : [])];
+	}
+	// LOCAL PATCH (orchestrator-link): orchestrator <-> session tools, for
+	// every kind in an orchestrated folder (explicit registries untouched).
+	if (opts.folderLayer?.link && opts.tools === undefined) {
+		const have = new Set(tools.map((t) => t.name));
+		tools = [...tools, ...orchestrationLinkTools(opts.folderLayer.link).filter((t) => !have.has(t.name))];
 	}
 	const builtinPrompt = narrationGuard ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
 	// Bind native read and preserve the kind/model-aware Claude output gate

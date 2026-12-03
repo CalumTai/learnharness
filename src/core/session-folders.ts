@@ -62,7 +62,7 @@ export function buildSessionTree<T extends SidebarSession>(
 	const idOf = (node: SessionTreeNode<T>) => node.type === "session" ? node.session.id : node.folder.id;
 	// LOCAL PATCH (sidebar-order): outside search every level is A–Z, or the
 	// container's manual drag order when it has one (unlisted entries follow
-	// A–Z). Folders still lead sessions. Search keeps ranking by match.
+	// A–Z, folders before sessions). Search keeps ranking by match.
 	const manual = organization?.order ?? {};
 	const rankIn = (parentId: string | null) => {
 		const list = manual[orderKey(parentId)];
@@ -71,16 +71,9 @@ export function buildSessionTree<T extends SidebarSession>(
 	const compareIn = (parentId: string | null) => {
 		const rank = query ? null : rankIn(parentId);
 		return (a: SessionTreeNode<T>, b: SessionTreeNode<T>): number => {
-			if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
-			// LOCAL PATCH (folder-orchestrator): orchestrator chats lead their folder's sessions.
-			const pa = options.pinned?.has(idOf(a)) ?? false, pb = options.pinned?.has(idOf(b)) ?? false;
-			if (pa !== pb) return pa ? -1 : 1;
-			if (query) {
-				const aa = activityOf(a), ba = activityOf(b);
-				if (aa === null || ba === null) {
-					if (aa !== ba) return aa === null ? 1 : -1;
-				} else if (a.score !== b.score) return b.score - a.score;
-			}
+			// LOCAL PATCH (folder-tools): a container's manual drag order wins
+			// over everything outside search, so folders, sessions and the
+			// orchestrator can sit in any order the learner drags them to.
 			if (rank) {
 				const ra = rank.get(idOf(a)), rb = rank.get(idOf(b));
 				if (ra !== undefined || rb !== undefined) {
@@ -88,6 +81,17 @@ export function buildSessionTree<T extends SidebarSession>(
 					if (rb === undefined) return -1;
 					if (ra !== rb) return ra - rb;
 				}
+			}
+			// LOCAL PATCH (folder-orchestrator): orchestrator chats lead their folder
+			// (ahead of its subfolders) until the learner drags them elsewhere.
+			const pa = options.pinned?.has(idOf(a)) ?? false, pb = options.pinned?.has(idOf(b)) ?? false;
+			if (pa !== pb) return pa ? -1 : 1;
+			if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+			if (query) {
+				const aa = activityOf(a), ba = activityOf(b);
+				if (aa === null || ba === null) {
+					if (aa !== ba) return aa === null ? 1 : -1;
+				} else if (a.score !== b.score) return b.score - a.score;
 			}
 			return collator.compare(nameOf(a), nameOf(b)) || idOf(a).localeCompare(idOf(b));
 		};

@@ -66,6 +66,8 @@ import {
 	collectCitations,
 	quoteFilePath,
 	serializeCitation,
+	DISCLOSURE_KINDS,
+	DISCLOSURES,
 	type ChatInput,
 	type ChatSettings,
 	type LhMessage,
@@ -135,7 +137,7 @@ import {
 	questionNeedsReveal,
 } from "@/src/core";
 import { ReadingThinkingField } from "@/components/reading-thinking";
-import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/thinking-block";
+import { toggleAllDisclosures } from "@/components/disclosure-store";
 
 /**
  * Width tokens (wave-5 reskin, owner decision): the teaching PROSE spans the
@@ -294,6 +296,7 @@ export function Chat({
 	initialError,
 	initialPrompt,
 	initiallyInFlight,
+	initialPartial,
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
@@ -312,6 +315,8 @@ export function Chat({
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
 	initiallyInFlight?: boolean;
+	/** LOCAL PATCH (instant-open): initialMessages is only the recent part. */
+	initialPartial?: boolean;
 	/** A compaction holds the chat's model gate at mount (navigated away
 	 * mid-compaction — the registry is live server state, the
 	 * compaction-changed event already fired). The transcript spinner
@@ -340,6 +345,30 @@ export function Chat({
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
 	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
 		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
+	// LOCAL PATCH (instant-open): the page painted the recent part; the
+	// whole history loads a moment later (appended in front, window kept
+	// stable), or at once when the learner scrolls up to the top of what
+	// is shown. Waiting a little keeps quick session-hopping snappy: the
+	// server isn't busy reading a long history you didn't stay for.
+	const fullHistoryRef = useRef<{ done: boolean; started: boolean; load: () => void }>({ done: !initialPartial, started: false, load: () => {} });
+	useEffect(() => {
+		const state = fullHistoryRef.current;
+		if (state.done) return;
+		let cancelled = false;
+		const load = async (attempt: number) => {
+			if (cancelled || state.done) return;
+			try {
+				const record = await readRecord({ adoption: "append", allowInFlight: true, tolerateHttpFailure: true, isCurrent: () => !cancelled });
+				if (record) { state.done = true; return; }
+			} catch { /* retried below */ }
+			if (attempt < 3 && !cancelled) setTimeout(() => void load(attempt + 1), 1500);
+		};
+		state.load = () => { if (!state.started) { state.started = true; void load(0); } };
+		const timer = setTimeout(state.load, 1200);
+		return () => { cancelled = true; clearTimeout(timer); };
+		// Once per mounted session.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [chatId]);
 
 	const controller = useOptionalInteractionLayers();
 	// SPLIT SCREEN, conversation window (decisions 3, 4, 11; design call
@@ -409,6 +438,12 @@ export function Chat({
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
+	// LOCAL PATCH (send-smoothness): rows only become "older" (CSS
+	// content-visibility:auto with an 800px placeholder) one turn LATER.
+	// Marking the reply you were just reading the moment you press Enter
+	// swapped its real height for the 800px estimate for a frame; the
+	// scroller clamped upward and then glided back down (the send jump).
+	const olderRowsBefore = newestTurnFrom > 0 ? newestLearnerTurnFrom(messages.slice(0, newestTurnFrom)) : -1;
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
 
 	// The reattach settled terminal → the sync-and-continue seam (below).
@@ -702,16 +737,22 @@ export function Chat({
 	const [readingThinkingSeed, setReadingThinkingSeed] = useState({ questionId: null as string | null, value: "", revision: 0 });
 	const readingThinkingRef = useRef("");
 
-	// ⌘T (toggle-user-thinking, owner round 2026-10-07): set EVERY user
-	// thinking row to one state — transcript rows default open, so the
-	// first press collapses everything, the second re-expands.
+	const { expandByDefault } = useAppearance().appearance;
 	useEffect(() => {
-		const onToggle = () => {
-			if (isInteractionScopeEligible(sessionFindScopeRef.current, controller)) setAllUserThinkingOpen(!currentUserThinkingOpen());
+		const unsubscribes = DISCLOSURE_KINDS.map((kind) => {
+			const event = kbdEventForChat(DISCLOSURES[kind].action);
+			const onToggle = (request: Event) => {
+				if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
+				request.preventDefault();
+				toggleAllDisclosures(kind, expandByDefault[kind]);
+			};
+			window.addEventListener(event, onToggle);
+			return () => window.removeEventListener(event, onToggle);
+		});
+		return () => {
+			for (const unsubscribe of unsubscribes) unsubscribe();
 		};
-		window.addEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
-		return () => window.removeEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
-	}, [controller]);
+	}, [controller, expandByDefault]);
 	const applyReadingThinking = useCallback((v: string) => {
 		readingThinkingRef.current = v;
 	}, []);
@@ -753,13 +794,32 @@ export function Chat({
 	 * resets still bump a revision so the local field can sync. */
 	const textRef = useRef("");
 	const composerEditRevision = useRef(0);
+	// LOCAL PATCH (send-smoothness): an unsent draft survives switching
+	// sessions or reloading, per session, like a messaging app.
+	const draftKey = `lh.draft.${chatId}`;
+	const saveDraftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const persistDraft = useCallback((v: string) => {
+		if (saveDraftTimer.current) clearTimeout(saveDraftTimer.current);
+		saveDraftTimer.current = setTimeout(() => {
+			try { if (v.trim()) localStorage.setItem(draftKey, v); else localStorage.removeItem(draftKey); } catch { /* storage unavailable */ }
+		}, 300);
+	}, [draftKey]);
 	const applyText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
 		setComposerDraftRevision((revision) => revision + 1);
-	}, []);
+		persistDraft(v);
+	}, [persistDraft]);
 	const recordComposerText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
-	}, []);
+		persistDraft(v);
+	}, [persistDraft]);
+	useEffect(() => {
+		let saved: string | null = null;
+		try { saved = localStorage.getItem(draftKey); } catch { /* storage unavailable */ }
+		if (saved && !textRef.current) applyText(saved);
+		// Only on mount for this session.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [draftKey]);
 	// Local patch (ask-first): set the pending question aside so the learner
 	// can ask or explore in the main thread first. The question resolves as a
 	// set-aside dismissal (silent route, no turn); the composer returns with
@@ -906,10 +966,28 @@ export function Chat({
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
-			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); openingAccepted?.(); attempt.accepted(); };
+			// LOCAL PATCH (send-smoothness): the composer empties the moment
+			// the message is sent (it already shows in the transcript), not
+			// when the server acknowledges ~1-2 s later. If the send is
+			// refused, the text comes back (unless something new was typed).
+			let wasAccepted = false;
+			const clearedNow = supplied === undefined && composerEditRevision.current === capturedRevision && textRef.current.trim() === captured;
+			if (clearedNow) applyText("");
+			const clearedRevision = composerEditRevision.current;
+			const accepted = () => { wasAccepted = true; if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); openingAccepted?.(); attempt.accepted(); };
+			const settled = () => {
+				if (!wasAccepted && clearedNow && composerEditRevision.current === clearedRevision && !textRef.current.trim()) applyText(captured);
+				attempt.refused();
+			};
 			attempt.deliver();
-			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
-			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, attempt.refused);
+			// LOCAL PATCH (send-smoothness): like a messaging app, sending
+			// while scrolled up jumps to the newest message and follows it.
+			const jumpToNewest = () => { try { void scrollContextRef.current?.scrollToBottom({ animation: "instant", ignoreEscapes: false }); } catch { /* not mounted */ } };
+			if (busyRef.current) { const p = steer(prepared.content.text, prepared.content.images, accepted, settled); jumpToNewest(); requestAnimationFrame(jumpToNewest); return p; }
+			const p = send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, settled);
+			jumpToNewest();
+			requestAnimationFrame(jumpToNewest);
+			return p;
 		});
 	};
 
@@ -2190,7 +2268,7 @@ export function Chat({
 							)}
 
 							<HistoryAnchor hidden={historyHidden} />
-							<HistorySentinel hidden={historyHidden} onReach={historyWindow.loadEarlier} />
+							<HistorySentinel hidden={historyHidden > 0 || fullHistoryRef.current.done ? historyHidden : 1} onReach={() => { if (historyHidden === 0) fullHistoryRef.current.load(); else historyWindow.loadEarlier(); }} />
 							{messages.map((m, mi) =>
 								// History window: rows wholly above the rendered slice.
 								historyStarts[mi]! + unitsOf(m) <= historyHidden ? null :
@@ -2292,7 +2370,7 @@ export function Chat({
 										    Rendered WITHOUT the Message wrapper — that is the bubble. */
 											<div
 										data-testid="user-message"
-										data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}
+										data-older-transcript-row={mi < olderRowsBefore ? "" : undefined}
 										/* THE DOCUMENT, ALL-IN (owner rounds two+three, 2026-10-07):
 										    no chat side — the user message is a full-width card-color
 										    BAND, the IDENTICAL geometry as the thinking rows: 5px band
@@ -2312,7 +2390,7 @@ export function Chat({
 												<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
 											</div>
 									) : (
-									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
+									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < olderRowsBefore ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
 												// History window: this group's parts above the slice.
@@ -3004,15 +3082,68 @@ export function DockOverlay({
 	// practice problem owns the dock: shrinking flow space could pin a nearby
 	// learner back to the bottom. Composer mode may give space back.
 	const reserveRef = useRef(0);
-	const offer = useCallback((blockH: number) => {
-		const next = blockH + GRADIENT_H;
-		if (next <= reserveRef.current + 0.5 && pendingRef.current) return;
-		// Stamp growth at the source, including child-only field resizes, so
-		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
-		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
+	// Local patch (no-send-jump): a composer-mode SHRINK (the box clearing
+	// on send, or a question handing the band back) used to land at once,
+	// so at the bottom the browser clamped scrollTop and the thread jumped
+	// up, then the smooth stick-to-bottom pulled it back down when the new
+	// message landed. Now the shrink waits and is paid out only as the
+	// transcript grows (net height never drops, so nothing clamps); if
+	// nothing grows, it lands after a short beat or once the learner has
+	// scrolled away from the bottom.
+	const shrinkRef = useRef<{ to: number; base: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+	const lastOwnedRef = useRef(false);
+	const spacerAndBody = useCallback(() => {
+		const content = scrollRef.current?.firstElementChild as HTMLElement | null | undefined;
+		const spacer = content?.querySelector<HTMLElement>('[data-testid="dock-spacer"]');
+		if (!content) return null;
+		return content.getBoundingClientRect().height - (spacer?.getBoundingClientRect().height ?? reserveRef.current);
+	}, [scrollRef]);
+	const applyReserve = useCallback((next: number) => {
 		reserveRef.current = next;
 		onReserve(next);
 	}, [onReserve]);
+	const cancelShrink = useCallback(() => {
+		if (shrinkRef.current) clearTimeout(shrinkRef.current.timer);
+		shrinkRef.current = null;
+	}, []);
+	const settleShrink = useCallback(() => {
+		const s = shrinkRef.current;
+		cancelShrink();
+		if (s && !pendingRef.current && s.to < reserveRef.current - 0.5) applyReserve(s.to);
+	}, [cancelShrink, applyReserve]);
+	useEffect(() => cancelShrink, [cancelShrink]);
+	const offer = useCallback((blockH: number) => {
+		const next = blockH + GRADIENT_H;
+		const wasOwned = lastOwnedRef.current;
+		lastOwnedRef.current = pendingRef.current;
+		if (next <= reserveRef.current + 0.5 && pendingRef.current) {
+			// A question took the band while a shrink was still deferred: land
+			// it now (down to the question's own height), never strand it.
+			const s = shrinkRef.current;
+			cancelShrink();
+			if (s) { const to = Math.max(s.to, next); if (to < reserveRef.current - 0.5) applyReserve(to); }
+			return;
+		}
+		// Only a composer → composer shrink (the box clearing on send) is
+		// deferred. A question handing the band back (answer submitted)
+		// shrinks at once, as upstream does: deferring that left the tall
+		// question reserve as a big blank tail under the transcript
+		// (Calum, 2026-11-30).
+		if (next < reserveRef.current - 0.5 && !wasOwned) {
+			const base = shrinkRef.current?.base ?? spacerAndBody();
+			if (base === null) { cancelShrink(); applyReserve(next); return; }
+			// Every DockOverlay render re-offers the same height: keep the
+			// first timer so the fallback really fires.
+			if (shrinkRef.current) shrinkRef.current.to = next;
+			else shrinkRef.current = { to: next, base, timer: setTimeout(settleShrink, 800) };
+			return;
+		}
+		cancelShrink();
+		// Stamp growth at the source, including child-only field resizes, so
+		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
+		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
+		applyReserve(next);
+	}, [applyReserve, cancelShrink, settleShrink, spacerAndBody]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:
@@ -3059,10 +3190,20 @@ export function DockOverlay({
 			const h = content.getBoundingClientRect().height;
 			if (h > prevH + 0.5) growthAtRef.current = Date.now();
 			prevH = Math.max(prevH, h);
+			// Local patch (no-send-jump): pay a deferred shrink out of growth.
+			const s = shrinkRef.current;
+			if (!s) return;
+			if (pendingRef.current) { cancelShrink(); return; }
+			const body = spacerAndBody();
+			if (body === null || body <= s.base + 0.5) return;
+			const nextR = Math.max(s.to, reserveRef.current - (body - s.base));
+			s.base = body;
+			if (nextR < reserveRef.current - 0.5) applyReserve(nextR);
+			if (nextR <= s.to + 0.5) cancelShrink();
 		});
 		ro.observe(content);
 		return () => ro.disconnect();
-	}, [scrollRef]);
+	}, [scrollRef, cancelShrink, spacerAndBody, applyReserve]);
 
 	// Wheel over the dock must still scroll the transcript (owner, scroll
 	// round 2): the overlay is a SIBLING of the scroller, so the browser's
@@ -3145,6 +3286,10 @@ export function DockOverlay({
 		const el = scrollRef.current;
 		if (!el) return;
 		const onScroll = () => {
+			// Local patch (no-send-jump): once the learner is farther from the
+			// bottom than the deferred shrink, it can land without a clamp.
+			const s = shrinkRef.current;
+			if (s && el.scrollHeight - el.clientHeight - el.scrollTop >= reserveRef.current - s.to) settleShrink();
 			if (!pendingRef.current) return;
 			// Resize mute (owner, resize round): a geometry change re-clamps
 			// scrollTop and the browser emits the clamp as a scroll event —
@@ -3171,7 +3316,7 @@ export function DockOverlay({
 		};
 		el.addEventListener("scroll", onScroll, { passive: true });
 		return () => el.removeEventListener("scroll", onScroll);
-	}, [scrollRef, scrollToBottom]);
+	}, [scrollRef, scrollToBottom, settleShrink]);
 
 	// The settled block height (gradient excluded), offered to the spacer.
 	// Only ever called with NATURAL heights — never the animated mid-morph

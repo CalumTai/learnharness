@@ -67,3 +67,7 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 export * from "./orchestration.ts";
+// LOCAL PATCH (graph-groups)
+export { displayGroupsStore } from "../store/display-groups.ts";
+// LOCAL PATCH (send-smoothness)
+export { readChatShared, readChatHead } from "../store/chats.ts";

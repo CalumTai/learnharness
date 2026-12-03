@@ -60,6 +60,11 @@ import {
 	CHARGE_STRENGTH,
 	CLUSTER_PULL_STRENGTH,
 	createGraphSimulation,
+	CLUSTER_SEPARATION,
+	estimateLabelBox,
+	layoutAspect,
+	tidyLayout,
+	type LabelBox,
 	DEFAULT_PHYSICS_TUNING,
 	DEFAULT_REGION_TUNING,
 	sanitizePhysicsTuning,
@@ -109,6 +114,8 @@ export interface CanvasCluster {
 	id: string;
 	label: string | null;
 	members: string[];
+	/** LOCAL PATCH (graph-groups): a fixed hue (display groups); else from the id. */
+	hue?: number;
 }
 
 /** Cluster region + label lightness (HSL %), per rendered mode — the
@@ -442,6 +449,77 @@ export function labelAlpha(
 	return clamp01(1 - (ratio - labelZoom) / span);
 }
 
+/** Label declutter (tidy patch, 2026-11-30): nudges centred boxes
+ *  apart until none overlap (or the iteration budget runs out). Each
+ *  overlap resolves along its shallower axis, half to each box; a weak
+ *  spring keeps every label near its anchor. Pure; exported for tests. */
+export function declutterLabels(
+	boxes: ReadonlyArray<{ x: number; y: number; w: number; h: number }>,
+	iterations = 60,
+): { x: number; y: number }[] {
+	const pos = boxes.map((b) => ({ x: b.x, y: b.y }));
+	for (let it = 0; it < iterations; it++) {
+		let moved = false;
+		for (let i = 0; i < boxes.length; i++) {
+			for (let j = i + 1; j < boxes.length; j++) {
+				const a = pos[i]!;
+				const b = pos[j]!;
+				const ox = (boxes[i]!.w + boxes[j]!.w) / 2 - Math.abs(a.x - b.x);
+				if (ox <= 0) continue;
+				const oy = (boxes[i]!.h + boxes[j]!.h) / 2 - Math.abs(a.y - b.y);
+				if (oy <= 0) continue;
+				moved = true;
+				if (oy <= ox) {
+					const s = a.y < b.y || (a.y === b.y && i < j) ? -1 : 1;
+					a.y += (s * oy) / 2;
+					b.y -= (s * oy) / 2;
+				} else {
+					const s = a.x < b.x ? -1 : 1;
+					a.x += (s * ox) / 2;
+					b.x -= (s * ox) / 2;
+				}
+			}
+		}
+		if (!moved || it === iterations - 1) break;
+		for (let i = 0; i < boxes.length; i++) {
+			pos[i]!.x += (boxes[i]!.x - pos[i]!.x) * 0.02;
+			pos[i]!.y += (boxes[i]!.y - pos[i]!.y) * 0.02;
+		}
+	}
+	return pos;
+}
+
+/** LOCAL PATCH (graph-groups): region labels at the original size until
+ *  they crowd. All labels share one size: the user's cluster-label size
+ *  while they fit (small overlaps are nudged apart, as before), and only
+ *  when zooming out packs them so close that nudging can't separate them do
+ *  they all shrink together, down to MIN_LABEL_PX. No label is ever hidden.
+ *  Input boxes are screen px at the reference size `base`. */
+export const MIN_LABEL_PX = 6;
+/** Share of two labels' combined size that may overlap and still be nudged
+ *  apart at full size (beyond that, they shrink). */
+const NUDGE_SHARE = 0.3;
+export function labelLayout<T extends { x: number; y: number; w: number; lines: number; rScreen: number; n: number }>(
+	items: readonly T[],
+	base: number,
+	lineHeight: number,
+): { item: T; x: number; y: number; scale: number }[] {
+	const live = items.filter((i) => i.w > 0 && i.lines > 0);
+	if (base <= 0 || live.length === 0) return [];
+	const hOf = (i: T) => i.lines * base * lineHeight;
+	let scale = 1;
+	for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
+		const A = live[a]!, B = live[b]!;
+		// Largest s at which the pair overlaps by no more than the nudge can fix.
+		const sx = (2 * Math.abs(A.x - B.x)) / ((1 - NUDGE_SHARE) * (A.w + B.w));
+		const sy = (2 * Math.abs(A.y - B.y)) / ((1 - NUDGE_SHARE) * (hOf(A) + hOf(B)));
+		scale = Math.min(scale, Math.max(sx, sy));
+	}
+	scale = Math.min(1, Math.max(scale, MIN_LABEL_PX / base));
+	const spots = declutterLabels(live.map((i) => ({ x: i.x, y: i.y, w: i.w * scale + 10, h: hOf(i) * scale + 4 })));
+	return live.map((item, k) => ({ item, x: spots[k]!.x, y: spots[k]!.y, scale }));
+}
+
 /** The camera transform that frames `bbox` in a w×h viewport with padding. */
 export function fitTransform(
 	bbox: { minX: number; maxX: number; minY: number; maxY: number },
@@ -666,7 +744,7 @@ export class GraphCanvasRenderer {
 	/** World rect the bitmap covers (drawImage target coords). */
 	private regionRect: { minX: number; minY: number; w: number; h: number } | null = null;
 	/** Region labels: cluster centroid + hue, computed at splat build. */
-	private regionMeta: { id: string; label: string | null; lines: string[] | null; cx: number; cy: number; hue: number }[] = [];
+	private regionMeta: { id: string; label: string | null; lines: string[] | null; cx: number; cy: number; hue: number; w?: number; r?: number; n?: number }[] = [];
 	private regionTuning: RegionTuning = DEFAULT_REGION_TUNING;
 	private physicsTuning: PhysicsTuning = DEFAULT_PHYSICS_TUNING;
 	/** Gravity center for the live sim (graph bbox centroid at setData). */
@@ -807,7 +885,11 @@ export class GraphCanvasRenderer {
 	}
 
 	setSettings(settings: GraphRenderSettings): void {
+		const prev = this.settings;
 		this.settings = settings;
+		// Label footprints feed the sim's collision force (tidy layout):
+		// a label/node size change rebuilds the sim around the new boxes.
+		if (prev && (prev.labelSize !== settings.labelSize || prev.nodeSize !== settings.nodeSize)) this.buildSim();
 		this.geoVersion++; // sizes/wrap width changed → rebuild geometry
 		this.markDirty();
 	}
@@ -879,6 +961,8 @@ export class GraphCanvasRenderer {
 			REGION_LABEL_MAX_LINES,
 			(s) => ctx.measureText(s).width,
 		);
+		// Fresh widths for the label declutter (tidy patch).
+		for (const rm of this.regionMeta) rm.w = rm.lines ? Math.max(...rm.lines.map((line) => ctx.measureText(line).width)) : 0;
 		ctx.font = prevFont;
 		if (changed) this.markDirty();
 	}
@@ -964,6 +1048,7 @@ export class GraphCanvasRenderer {
 						clearTimeout(this.commitTimer);
 						this.commitTimer = null;
 					}
+					if (!this.dragLocal) this.dragLocal = this.localDragMask(this.dragId);
 					this.sim?.alphaTarget(DRAG_ALPHA_TARGET);
 					this.simActive = true;
 					this.markDirty();
@@ -1131,11 +1216,12 @@ export class GraphCanvasRenderer {
 			const hoverAnim = this.advanceHover();
 			const zoomAnim = this.advanceZoom(dt);
 			const simAnim = this.advanceSim();
+			const glideAnim = this.advanceGlide();
 			this.draw();
 			// Keep frames coming ONLY while an animation is in motion (hover
 			// fade, zoom glide, or live physics); an idle graph schedules no
 			// rAF at all.
-			this.animating = hoverAnim || zoomAnim || simAnim;
+			this.animating = hoverAnim || zoomAnim || simAnim || glideAnim;
 		} finally {
 			this.inTick = false;
 		}
@@ -1152,6 +1238,23 @@ export class GraphCanvasRenderer {
 	private advanceSim(): boolean {
 		if (!this.sim || !this.simActive) return false;
 		this.sim.tick();
+		// Local drags (tidy patch): only the dragged node's neighbourhood
+		// moves; farther nodes are held at their rest spots, so a drag
+		// never re-flows (and re-tangles) the whole tidied graph.
+		const local = this.dragLocal;
+		if (local) {
+			const nodes = this.sim.nodes();
+			for (let i = 0; i < nodes.length && i < local.keep.length; i++) {
+				const keep = local.keep[i]!;
+				if (keep >= 1) continue;
+				const n = nodes[i]!;
+				if (n.fx != null) continue;
+				n.x = local.rest[2 * i]! + ((n.x ?? 0) - local.rest[2 * i]!) * keep;
+				n.y = local.rest[2 * i + 1]! + ((n.y ?? 0) - local.rest[2 * i + 1]!) * keep;
+				n.vx = (n.vx ?? 0) * keep;
+				n.vy = (n.vy ?? 0) * keep;
+			}
+		}
 		// Movement check: did any node actually move (a click-pin that
 		// never reheated leaves everything exactly at rest)?
 		for (const n of this.sim.nodes()) {
@@ -1164,6 +1267,7 @@ export class GraphCanvasRenderer {
 		// Settled (drag released long ago, alpha annealed away)?
 		if (!this.dragId && this.sim.alpha() < SIM_SETTLE_ALPHA) {
 			this.simActive = false;
+			this.dragLocal = null;
 			this.scheduleCommit();
 			return false;
 		}
@@ -1323,6 +1427,203 @@ export class GraphCanvasRenderer {
 		ctx.font = prevFont;
 	}
 
+	/** Every node's footprint (disc + name label) for the collision
+	 *  force — the SAME estimate the server settle uses, so the live rest
+	 *  state and the ledger's agree. */
+	private labelBoxes(): Map<string, LabelBox> {
+		const boxes = new Map<string, LabelBox>();
+		const data = this.data;
+		if (!data) return boxes;
+		const labelSize = this.settings?.labelSize ?? 3;
+		const nodeSize = this.settings?.nodeSize ?? 2;
+		for (const n of data.nodes) boxes.set(n.id, estimateLabelBox(n.label, labelSize, nodeSize, isImpNodeId(n.id)));
+		return boxes;
+	}
+
+	/** Local-drag mask: rest positions + per-node displacement kept per
+	 *  tick (1 = free, 0 = held), by arrow hops from the dragged node. */
+	private dragLocal: { rest: Float64Array; keep: Float32Array } | null = null;
+
+	private localDragMask(id: string | null): { rest: Float64Array; keep: Float32Array } | null {
+		const sim = this.sim;
+		const data = this.data;
+		if (!sim || !data || !id) return null;
+		const nodes = sim.nodes();
+		const index = new Map(nodes.map((n, i) => [n.id, i]));
+		const adj: number[][] = nodes.map(() => []);
+		for (const e of data.edges) {
+			const a = index.get(e.from);
+			const b = index.get(e.to);
+			if (a === undefined || b === undefined) continue;
+			adj[a]!.push(b);
+			adj[b]!.push(a);
+		}
+		const hops = new Int32Array(nodes.length).fill(-1);
+		const start = index.get(id);
+		if (start === undefined) return null;
+		hops[start] = 0;
+		const queue = [start];
+		for (let q = 0; q < queue.length; q++) {
+			const v = queue[q]!;
+			if (hops[v]! >= 3) continue;
+			for (const w of adj[v]!) {
+				if (hops[w] !== -1) continue;
+				hops[w] = hops[v]! + 1;
+				queue.push(w);
+			}
+		}
+		const KEEP = [1, 1, 0.85, 0.5];
+		const rest = new Float64Array(nodes.length * 2);
+		const keep = new Float32Array(nodes.length);
+		nodes.forEach((n, i) => {
+			rest[2 * i] = n.x ?? 0;
+			rest[2 * i + 1] = n.y ?? 0;
+			keep[i] = hops[i]! >= 0 ? KEEP[hops[i]!]! : 0;
+		});
+		return { rest, keep };
+	}
+
+	/** The tidy glide in flight (positions + camera tween), if any. */
+	private glide: {
+		nodes: CanvasNode[];
+		from: Float64Array;
+		to: Float64Array;
+		start: number;
+		duration: number;
+		cam0: { cx: number; cy: number; k: number };
+		cam1: { cx: number; cy: number; k: number };
+		done: () => void;
+	} | null = null;
+
+	/** Ease every node to `target` (and the camera to frame it). */
+	private glideTo(target: ReadonlyMap<string, Pt>): Promise<void> {
+		const data = this.data;
+		if (!data) return Promise.resolve();
+		const nodes = data.nodes.filter((n) => target.has(n.id));
+		const from = new Float64Array(nodes.length * 2);
+		const to = new Float64Array(nodes.length * 2);
+		let minX = Infinity;
+		let maxX = -Infinity;
+		let minY = Infinity;
+		let maxY = -Infinity;
+		nodes.forEach((n, i) => {
+			const p = target.get(n.id)!;
+			from[2 * i] = n.x;
+			from[2 * i + 1] = n.y;
+			to[2 * i] = p.x;
+			to[2 * i + 1] = p.y;
+			minX = Math.min(minX, p.x);
+			maxX = Math.max(maxX, p.x);
+			minY = Math.min(minY, p.y);
+			maxY = Math.max(maxY, p.y);
+		});
+		const w = this.canvas.clientWidth;
+		const h = this.canvas.clientHeight;
+		const t = this.transform;
+		const cam0 = { cx: (w / 2 - t.x) / t.k, cy: (h / 2 - t.y) / t.k, k: t.k };
+		const fitK = w >= 10 && h >= 10 ? fitTransform({ minX, maxX, minY, maxY }, w, h, 40).k : t.k;
+		const cam1 = { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, k: fitK };
+		// Stop any live motion; the glide owns the positions now.
+		this.simActive = false;
+		this.zoomTarget = null;
+		return new Promise((resolve) => {
+			this.glide = { nodes, from, to, start: performance.now(), duration: 1800, cam0, cam1, done: resolve };
+			this.markDirty();
+		});
+	}
+
+	/** One glide frame; returns true while still gliding. */
+	private advanceGlide(): boolean {
+		const g = this.glide;
+		if (!g) return false;
+		const raw = Math.min((performance.now() - g.start) / g.duration, 1);
+		// easeInOutCubic
+		const e = raw < 0.5 ? 4 * raw * raw * raw : 1 - (-2 * raw + 2) ** 3 / 2;
+		for (let i = 0; i < g.nodes.length; i++) {
+			const n = g.nodes[i]!;
+			n.x = g.from[2 * i]! + (g.to[2 * i]! - g.from[2 * i]!) * e;
+			n.y = g.from[2 * i + 1]! + (g.to[2 * i + 1]! - g.from[2 * i + 1]!) * e;
+		}
+		this.geoVersion++;
+		const k = g.cam0.k * (g.cam1.k / g.cam0.k) ** e;
+		const cx = g.cam0.cx + (g.cam1.cx - g.cam0.cx) * e;
+		const cy = g.cam0.cy + (g.cam1.cy - g.cam0.cy) * e;
+		select(this.canvas).call(
+			this.zoomBehavior.transform,
+			zoomIdentity.translate(this.canvas.clientWidth / 2 - cx * k, this.canvas.clientHeight / 2 - cy * k).scale(k),
+		);
+		if (raw >= 1) {
+			this.glide = null;
+			g.done();
+			return false;
+		}
+		return true;
+	}
+
+	/** True while tidy() runs (one at a time; drags are ignored). */
+	private tidying = false;
+
+	/**
+	 * TIDY LAYOUT (local patch, 2026-11-30): re-lay the whole graph from
+	 * scratch for few arrow crossings, no label overlaps, and a shape that
+	 * fills this canvas (src/core/layout-tidy.ts), then frame it and
+	 * commit the result to the positions ledger like a finished drag.
+	 * Yields to the browser between chunks; onProgress gets 0..1.
+	 */
+	async tidy(onProgress?: (fraction: number) => void): Promise<Record<string, Position> | null> {
+		const data = this.data;
+		if (!data || data.nodes.length === 0 || this.tidying || this.dragId) return null;
+		this.tidying = true;
+		try {
+			const w = this.canvas.clientWidth;
+			const h = this.canvas.clientHeight;
+			const aspect = w > 10 && h > 10 ? w / h : 1.6;
+			const t = this.physicsTuning;
+			const next = await tidyLayout(
+				data.nodes.map((n) => n.id),
+				data.edges,
+				data.clusters,
+				this.labelBoxes(),
+				{
+					aspect,
+					chargeStrength: t.chargeStrength,
+					linkDistance: t.linkDistance,
+					linkStrength: t.linkStrength,
+					gravity: t.gravity,
+					clusterPull: t.clusterPull,
+					pause: () => new Promise((resolve) => setTimeout(resolve, 0)),
+					onProgress,
+				},
+			);
+			if (this.data !== data) return null; // the server spoke meanwhile
+			// Glide (Calum, 2026-12-01: "watch them untangle"): every node
+			// eases from where it is to its tidy spot while the camera eases
+			// to frame the result; then the rest state lands exactly.
+			await this.glideTo(next);
+			if (this.data !== data) return null;
+			for (const n of data.nodes) {
+				const p = next.get(n.id);
+				if (!p) continue;
+				const sn = n as LayoutNode;
+				n.x = p.x;
+				n.y = p.y;
+				sn.vx = 0;
+				sn.vy = 0;
+				sn.fx = null;
+				sn.fy = null;
+			}
+			this.setData(data); // bbox, sim, geometry — same data object
+			this.fit();
+			this.simMoved = true;
+			const positions: Record<string, Position> = {};
+			for (const n of data.nodes) positions[n.id] = { x: n.x, y: n.y };
+			this.callbacks.onCommit(positions);
+			return positions;
+		} finally {
+			this.tidying = false;
+		}
+	}
+
 	/** (Re)create the live sim from data.nodes at their current
 	 *  positions + the current physics tuning. Called by setData and
 	 *  setPhysicsTuning. */
@@ -1334,7 +1635,11 @@ export class GraphCanvasRenderer {
 			return;
 		}
 		const t = this.physicsTuning;
+		this.dragLocal = null;
 		this.sim = createGraphSimulation(data.nodes, data.edges, {
+			boxes: this.labelBoxes(),
+			clusterSeparation: CLUSTER_SEPARATION,
+			aspect: layoutAspect(data.nodes),
 			logicalEdges: data.logicalEdges,
 			impLinks: data.impLinks,
 			gravity: { x: this.simCenter.x, y: this.simCenter.y, strength: t.gravity },
@@ -1422,6 +1727,7 @@ export class GraphCanvasRenderer {
 			let members = 0;
 			let sumX = 0;
 			let sumY = 0;
+			let sumSq = 0;
 			for (const id of cluster.members) {
 				if (!isVisible(id)) continue;
 				const n = this.nodeById.get(id);
@@ -1429,15 +1735,22 @@ export class GraphCanvasRenderer {
 				members++;
 				sumX += n.x;
 				sumY += n.y;
+				sumSq += n.x * n.x + n.y * n.y;
 			}
 			if (members > 0) {
+				const cx = sumX / members;
+				const cy = sumY / members;
 				this.regionMeta.push({
 					id: cluster.id,
 					label: cluster.label || null,
-					cx: sumX / members,
-					cy: sumY / members,
-					hue: clusterHue(cluster.id),
+					cx,
+					cy,
+					hue: cluster.hue ?? clusterHue(cluster.id),
 					lines: null,
+					// LOCAL PATCH (graph-groups): the region's rms radius (world)
+					// and size, for zoom-scaled labels and label priority.
+					r: Math.sqrt(Math.max(0, sumSq / members - cx * cx - cy * cy)),
+					n: members,
 				});
 			}
 		});
@@ -1456,6 +1769,8 @@ export class GraphCanvasRenderer {
 				rm.lines = rm.label
 					? wrapRegionLabel(rm.label, REGION_LABEL_MAX_WIDTH, REGION_LABEL_MAX_LINES, (s) => ctx.measureText(s).width)
 					: null;
+				// Screen-px width for the label declutter (tidy patch).
+				rm.w = rm.lines ? Math.max(...rm.lines.map((line) => ctx.measureText(line).width)) : 0;
 			}
 			ctx.font = prevFont;
 		}
@@ -1520,7 +1835,7 @@ export class GraphCanvasRenderer {
 		// — they double-counted where nodes sit on edges (user-identified
 		// hot spots, when clusters were edge-based).
 		data.clusters.forEach((cluster, ci) => {
-			const hue = clusterHue(cluster.id);
+			const hue = cluster.hue ?? clusterHue(cluster.id);
 			// Full-opacity strokes: alpha is applied ONCE at the very end
 			// (dilate at 1 → blur → scale by edgeAlpha). Baking per-stroke
 			// alpha in here made source-over stacking ACCUMULATE it — an
@@ -1642,7 +1957,7 @@ export class GraphCanvasRenderer {
 		// every REGION_EVERY-th frame (others blit the last bitmap).
 		if (
 			this.regionBuiltVersion !== this.geoVersion &&
-			(!this.simActive || this.frameCount % REGION_EVERY === 0)
+			(!(this.simActive || this.glide) || this.frameCount % REGION_EVERY === 0)
 		) {
 			this.buildRegions();
 			this.regionBuiltVersion = this.geoVersion;
@@ -1740,19 +2055,39 @@ export class GraphCanvasRenderer {
 		if (settings.clusterLabels && regionAlpha > 0.01) {
 			ctx.save();
 			ctx.globalAlpha = regionAlpha;
-			ctx.font = `${LABEL_WEIGHT} ${settings.clusterLabelSize / k}px ${data.fontFamily}`;
 			ctx.textAlign = "center";
 			ctx.textBaseline = "middle";
-			// Screen px ÷ k = world units — the lines stay evenly spaced
-			// at a constant on-screen pitch at any zoom.
-			const lineH = (settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT) / k;
-			for (const rm of this.regionMeta) {
-				if (!rm.lines) continue;
-				ctx.fillStyle = `hsla(${rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
-				const firstOffset = (-(rm.lines.length - 1) / 2) * lineH;
-				for (let i = 0; i < rm.lines.length; i++) {
-					ctx.fillText(rm.lines[i]!, rm.cx, rm.cy + firstOffset + i * lineH);
-				}
+			// LOCAL PATCH (graph-groups): region labels scale with the zoom.
+			// Each label's on-screen size follows its region's on-screen size
+			// (capped at the user's cluster-label size), so zooming out shrinks
+			// the names with the graph instead of piling fixed-size text on
+			// top of it. Labels too small to read are dropped, and where two
+			// would still collide the bigger region's name wins; the rest
+			// come back as you zoom in.
+			const base = settings.clusterLabelSize;
+			const placed = labelLayout(
+				this.regionMeta.filter((rm) => rm.lines).map((rm) => ({
+					rm,
+					x: rm.cx * k,
+					y: rm.cy * k,
+					w: rm.w ?? 0,
+					lines: rm.lines!.length,
+					rScreen: Math.max(rm.r ?? 0, this.world.nodeR * 4) * k,
+					n: rm.n ?? 1,
+				})),
+				base,
+				REGION_LABEL_LINE_HEIGHT,
+			);
+			for (const p of placed) {
+				const px = base * p.scale;
+				const lineH = (px * REGION_LABEL_LINE_HEIGHT) / k;
+				ctx.font = `${LABEL_WEIGHT} ${px / k}px ${data.fontFamily}`;
+				ctx.fillStyle = `hsla(${p.item.rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
+				const lines = p.item.rm.lines!;
+				const firstOffset = (-(lines.length - 1) / 2) * lineH;
+				const x = p.x / k;
+				const y = p.y / k;
+				for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i]!, x, y + firstOffset + i * lineH);
 			}
 			ctx.restore();
 		}

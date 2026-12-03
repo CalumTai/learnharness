@@ -149,7 +149,7 @@ describe("send_to_user mechanics", () => {
 		assert.ok(!result.isError);
 		assert.ok(!result.terminate);
 		assert.ok(!JSON.stringify(result).includes(message));
-		assert.deepEqual(result.content, [{ type: "text", text: "Message received for display." }]);
+		assert.deepEqual(result.content, [{ type: "text", text: "Shown to the learner. Do not repeat or reword it as plain text; end your turn unless you have something new to add." }]);
 	});
 
 	it("only extracts the output tool's nonblank message, without modifying it", () => {
@@ -177,6 +177,16 @@ describe("send_to_user transcript projection", () => {
 		assert.deepEqual(view[0]!.parts.filter((p) => p.type === "text").map((p) => p.id), ["a1-t0", "a1-t1", "a1-t2"]);
 		assert.deepEqual(messages, before, "projection never rewrites native content");
 		assert.deepEqual(projectView(JSON.parse(JSON.stringify(messages))), view, "reload is identical, without consulting a provider gate");
+	});
+
+	it("shows prose once when the model writes it as text and also sends it", () => {
+		const lesson = "Your algebra is correct line by line. The region between the curves gives pi.";
+		const messages = [assistant([fauxThinking(""), fauxText(lesson), outputCall(lesson), fauxToolCall("quiz", { question: "Q?" }, { id: "quiz-1" })]), ack()];
+		assert.deepEqual(prose(projectView(messages)), [lesson]);
+		const live = { inFlight: true, streamingIds: new Set(["a1"]), executions: new Map() };
+		assert.deepEqual(prose(projectView([assistant([fauxText(lesson), outputCall(lesson.slice(0, 50))])], live)), [lesson]);
+		assert.deepEqual(userFacingTextOf([fauxText(lesson), outputCall(lesson)]), [lesson]);
+		assert.deepEqual(prose(projectView([assistant([fauxText("Short intro."), outputCall(lesson)]), ack()])), ["Short intro.", lesson]);
 	});
 
 	it("streams available arguments as replacing prose, never as a live tool card", () => {
@@ -520,26 +530,33 @@ describe("narration guard native flow (offline)", () => {
 	});
 
 	for (const type of ["predict", "check"] as const) {
-		it(`allows a legitimate ${type} with plain thinking and no prose`, async () => {
+		// Local patch (no-bare-questions): a teaching question with no prose since
+		// the learner last spoke is held back once, then posed after the prose.
+		it(`blocks a bare ${type} after the learner's message, then poses it behind prose`, async () => {
 			const question = fauxToolCall("quiz", { ...guardQuizInput, type }, { id: "question-only" });
+			const retried = fauxToolCall("quiz", { ...guardQuizInput, type }, { id: "question-with-prose" });
 			const { engine, faux } = scripted("anthropic", "claude-haiku-5-5", [
 				fauxAssistantMessage([fauxThinking("Synthetic internal planning."), question], { stopReason: "toolUse" }),
+				fauxAssistantMessage([{ type: "text", text: "Synthetic set-up prose." }, retried], { stopReason: "toolUse" }),
 			]);
 			const agent = createTeacherAgent(undefined, { engine });
 			await agent.prompt("Pose a synthetic question without commentary.");
-			assert.equal(faux.state.callCount, 1);
-			assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "question-only" && !m.isError));
+			assert.equal(faux.state.callCount, 2);
+			assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "question-only" && m.isError));
+			assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "question-with-prose" && !m.isError));
 		});
 	}
 
 	for (const stopReason of ["error", "aborted", "length"] as const) {
 		it(`${stopReason} output/question generation never becomes successful delivery`, async () => {
 			const steps = [fauxAssistantMessage([narration(), outputCall("Unfinished lesson."), guardQuestion("unfinished-question")], { stopReason })];
-			if (stopReason === "length") steps.push(fauxAssistantMessage([guardQuestion("length-retry")], { stopReason: "toolUse" }));
+			// The truncated output was never delivered, so a bare retry is held back
+			// (local patch no-bare-questions) until the two-block budget is spent.
+			if (stopReason === "length") steps.push(fauxAssistantMessage([guardQuestion("length-retry")], { stopReason: "toolUse" }), fauxAssistantMessage([guardQuestion("length-retry-2")], { stopReason: "toolUse" }), fauxAssistantMessage([guardQuestion("length-retry-3")], { stopReason: "toolUse" }));
 			const { engine, faux } = scripted("anthropic", "claude-sonnet-5-5", steps);
 			const agent = createTeacherAgent(undefined, { engine });
 			await agent.prompt("Pose a synthetic check.");
-			assert.equal(faux.state.callCount, stopReason === "length" ? 2 : 1);
+			assert.equal(faux.state.callCount, stopReason === "length" ? 4 : 1);
 			const results = agent.state.messages.filter((m) => m.role === "toolResult" && m.toolName === SEND_TO_USER_TOOL);
 			assert.equal(results.length, stopReason === "length" ? 1 : 0);
 			assert.ok(results.every((m) => m.role === "toolResult" && m.isError));

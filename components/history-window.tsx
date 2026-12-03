@@ -23,7 +23,7 @@ export const HISTORY_INITIAL_BUDGET = 12_000;
 export const HISTORY_STEP_BUDGET = 30_000;
 
 interface WindowPart { type: string; text?: string; input?: unknown; output?: unknown; data?: unknown }
-interface WindowMessage { role: string; parts: readonly WindowPart[] }
+interface WindowMessage { id?: string; role: string; parts: readonly WindowPart[] }
 
 /** Assistant parts are individually windowable; other rows are atomic. */
 export function unitsOf(message: WindowMessage): number {
@@ -108,6 +108,20 @@ export function requestFullHistory(): void {
 /** The chat's window state: units hidden from the start of the transcript. */
 export function useHistoryWindow(messages: readonly WindowMessage[]) {
 	const [hidden, setHidden] = useState(() => hiddenUnitsBefore(messages, Number.POSITIVE_INFINITY, HISTORY_INITIAL_BUDGET));
+	// LOCAL PATCH (instant-open): a session opens with only its recent
+	// messages; when the older history arrives it is PREPENDED. The hidden
+	// boundary counts from the start, so it grows by the prepended units in
+	// the same render: nothing older mounts, nothing on screen moves.
+	const [firstId, setFirstId] = useState(messages[0]?.id);
+	if (messages[0]?.id !== firstId) {
+		const k = firstId === undefined ? -1 : messages.findIndex((m) => m.id === firstId);
+		if (k > 0) {
+			let added = 0;
+			for (let i = 0; i < k; i++) added += unitsOf(messages[i]!);
+			if (hidden > 0 || added > 0) setHidden(hidden + added);
+		}
+		setFirstId(messages[0]?.id);
+	}
 	const hiddenRef = useRef(hidden);
 	hiddenRef.current = hidden;
 	useEffect(() => {

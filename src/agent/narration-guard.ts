@@ -13,7 +13,7 @@ export const SEND_TO_USER_DELIVERY_RULE =
 	"## Delivering your prose\n\n" +
 	"Deliver learner-facing prose through `send_to_user`; ordinary response text may be converted into summarized thinking instead of reaching the learner. " +
 	"Send the complete explanation, example, or commentary before calling the accompanying question tool. " +
-	"Question-only turns do not require an extra message. " +
+	"Never send a teaching question alone: after the learner answers or writes, first react to it in prose (resolve the answer, then teach the step), and only then call `quiz`. " +
 	"A question whose response contains narration but no delivered prose may be rejected so you can deliver the missing explanation and retry.";
 
 export function narrationGuardApplies(
@@ -50,6 +50,51 @@ export function questionLacksDeliveredProse(message: AssistantMessage, toolName:
 	return !delivered && !message.content.some((b) => b.type === "text" && b.text.trim().length > 0);
 }
 
+/** Local patch (no-bare-questions): the teacher sometimes answers a learner's
+ *  reply with nothing but the next quiz (no reaction, no teaching), so a check
+ *  lands about teaching that never happened. Teach-phase questions must follow
+ *  learner-facing prose written since the learner last spoke or answered. */
+export const BARE_QUESTION_TOOLS = ["quiz", "explain", "recall"] as const;
+
+export const BARE_QUESTION_BLOCK_REASON =
+	"Not shown: this question arrived with no learner-facing prose since his last answer or message, so he would see the question alone. " +
+	"First write, as ordinary text or `send_to_user`, what belongs before it: resolve his last answer (what he picked, what is true, why), " +
+	"then the teaching, example or diagram this question is about. Then call this same question again.";
+
+type LooseBlock = { type: string; text?: string; name?: string; id?: string };
+type LooseMessage = { role?: string; content?: unknown; toolName?: string; toolCallId?: string; isError?: boolean };
+
+function hasProse(content: unknown, okSends: (id: string | undefined) => boolean): boolean {
+	if (!Array.isArray(content)) return false;
+	return (content as LooseBlock[]).some((b) =>
+		(b.type === "text" && typeof b.text === "string" && b.text.trim().length > 0) ||
+		(b.type === "toolCall" && b.name === SEND_TO_USER_TOOL && okSends(b.id)));
+}
+
+/** True when nothing learner-facing was written since the last boundary: a
+ *  user message or a resolved (non-error) question result. Blocked/failed
+ *  question attempts are skipped, so a retry still needs the missing prose. */
+export function questionIsBare(
+	messages: readonly unknown[],
+	current: AssistantMessage,
+	toolName: string,
+	deliveredNow: boolean,
+): boolean {
+	if (!(BARE_QUESTION_TOOLS as readonly string[]).includes(toolName)) return false;
+	if (deliveredNow || hasProse(current.content, () => false)) return false;
+	const list = messages as LooseMessage[];
+	const failedSends = new Set(list.filter((m) => m.role === "toolResult" && m.toolName === SEND_TO_USER_TOOL && m.isError).map((m) => m.toolCallId));
+	const okSend = (id: string | undefined) => !failedSends.has(id);
+	for (let i = list.length - 1; i >= 0; i--) {
+		const m = list[i]!;
+		if (m === (current as unknown)) continue;
+		if (m.role === "user") return true;
+		if (m.role === "toolResult" && (QUESTION_TOOLS as readonly string[]).includes(m.toolName ?? "") && !m.isError) return true;
+		if (m.role === "assistant" && hasProse(m.content, okSend)) return false;
+	}
+	return true;
+}
+
 export function makeNarrationGuard(): ToolCallHooks {
 	let blocked = 0;
 	// The sequential output/question tools run in call order. Credit only a
@@ -57,11 +102,17 @@ export function makeNarrationGuard(): ToolCallHooks {
 	// call, an older lesson, or a failed/aborted output. State is run-local.
 	const delivered = new WeakSet<AssistantMessage>();
 	return {
-		beforeToolCall: async ({ assistantMessage, toolCall }) => {
+		beforeToolCall: async ({ assistantMessage, toolCall, context }) => {
 			if (blocked >= NARRATION_GUARD_MAX_BLOCKS) return undefined;
-			if (!questionLacksDeliveredProse(assistantMessage, toolCall.name, delivered.has(assistantMessage))) return undefined;
-			blocked++;
-			return { block: true, reason: NARRATION_BLOCK_REASON };
+			if (questionLacksDeliveredProse(assistantMessage, toolCall.name, delivered.has(assistantMessage))) {
+				blocked++;
+				return { block: true, reason: NARRATION_BLOCK_REASON };
+			}
+			if (context?.messages && questionIsBare(context.messages, assistantMessage, toolCall.name, delivered.has(assistantMessage))) {
+				blocked++;
+				return { block: true, reason: BARE_QUESTION_BLOCK_REASON };
+			}
+			return undefined;
 		},
 		afterToolCall: async ({ assistantMessage, toolCall, result, isError }) => {
 			if (toolCall.name === SEND_TO_USER_TOOL && !isError && !result.isError && sendToUserText(toolCall) !== undefined) {

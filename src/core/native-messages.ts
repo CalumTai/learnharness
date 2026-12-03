@@ -163,6 +163,34 @@ export function sendToUserText(block: unknown): string | undefined {
 	return typeof message === "string" && message.trim() ? message : undefined;
 }
 
+/** True when `text` is already shown by an earlier prose block of the same
+ * message. Models sometimes write their whole reply as plain text and then
+ * pass the same words to send_to_user, so the learner saw it twice. A prefix
+ * also counts, so a still-streaming copy never flashes up underneath. */
+export function repeatsEarlierProse(text: string, earlier: readonly string[]): boolean {
+	const t = text.trim();
+	if (t.length < 40) return false;
+	return earlier.some((e) => e.trim().startsWith(t));
+}
+
+/** LOCAL PATCH (no-repeat-after-send): true when `text`, a plain-text reply
+ * written AFTER send_to_user already delivered prose in the same turn, mostly
+ * restates it. Claude (CLI path) often sends the answer with send_to_user and
+ * then writes it again, reworded, as its final text, so the learner saw two
+ * versions. Measured on real chats: such trailing texts share ≥ 40% of their
+ * words with the delivered message; genuinely new follow-ups share far less. */
+export function restatesDelivered(text: string, delivered: readonly string[]): boolean {
+	const words = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+	const t = words(text);
+	if (text.trim().length < 40 || t.size < 5) return false;
+	return delivered.some((d) => {
+		const w = words(d);
+		let shared = 0;
+		for (const x of t) if (w.has(x)) shared++;
+		return shared / t.size >= 0.4;
+	});
+}
+
 /** Learner-facing prose, in content order. Only the explicit output tool
  * joins ordinary text here — thinking and all other tool inputs stay out.
  * Shared by coverage/extraction and Markdown; native history stays intact. */
@@ -174,7 +202,7 @@ export function userFacingTextOf(content: unknown, failedOutputCalls?: ReadonlyS
 		if (!block || typeof block !== "object") continue;
 		if (block.type === "toolCall" && failedOutputCalls?.has(block.id)) continue;
 		const text = block.type === "text" ? block.text : sendToUserText(block);
-		if (typeof text === "string" && text.trim()) out.push(text);
+		if (typeof text === "string" && text.trim() && !repeatsEarlierProse(text, out)) out.push(text);
 	}
 	return out;
 }
