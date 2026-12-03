@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../config.ts";
 import { stores } from "./stores.ts";
-import { sourceDirectory } from "./source-organization.ts";
 import { orchestrationStore } from "../store/orchestration.ts";
 import { placementOf } from "../core/source-organization.ts";
 import { folderLineage, parseThreadProposal, PROPOSE_THREADS_TOOL, START_THREAD_TOOL, type OrchestrationMessage, type OrchestrationState } from "../core/orchestration.ts";
@@ -57,8 +56,9 @@ function subtree(rootId: string): string[] {
 
 /** The nearest ancestor folder (innermost first) that has a live orchestrator. */
 export function linkScopeFor(chatId: string, state: OrchestrationState = orchestrationStore.read()): LinkScope | null {
-	const directory = sourceDirectory.read();
-	const organization = directory.organization;
+	// Cheap reads only: the organization file and the chat folder listing.
+	// (sourceDirectory.read() parses every chat file, ~180 MB, per call.)
+	const organization = stores.sourceOrganizationStore.read();
 	let rootId: string | null = null;
 	for (const [folderId, config] of Object.entries(state.folders)) {
 		if (config.orchestratorChatId === chatId) { rootId = folderId; break; }
@@ -74,13 +74,16 @@ export function linkScopeFor(chatId: string, state: OrchestrationState = orchest
 	const orchestratorChatId = state.folders[rootId]?.orchestratorChatId;
 	if (!orchestratorChatId) return null;
 	const within = new Set(subtree(rootId));
-	const chatIds = directory.sources
-		.filter((s) => s.kind === "chat" && within.has(placementOf(organization, s.id)?.folderId ?? ""))
-		.map((s) => s.id);
+	const chatIds = listChatIds().filter((id) => within.has(placementOf(organization, id)?.folderId ?? ""));
 	return { rootId, rootName: organization.folders.find((f) => f.id === rootId)?.name ?? "folder", orchestratorChatId, chatIds };
 }
 
 // ─── per-session digests (cached by file stat) ───────────────────────────────
+
+export function listChatIds(): string[] {
+	try { return fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)); }
+	catch { return []; }
+}
 
 const chatPath = (id: string) => path.join(/* turbopackIgnore: true */ PATHS.chats, `${id}.json`);
 
@@ -142,6 +145,11 @@ export function sessionDigest(id: string): SessionDigest | null {
 	const digest = digestOf(record);
 	digestCache.set(id, { key, digest });
 	return digest;
+}
+
+/** A chat's title from the cached digest (no full re-read when unchanged). */
+export function chatTitle(id: string): string | undefined {
+	return sessionDigest(id)?.title;
 }
 
 /** Proposition names born in each chat (one graph read). */

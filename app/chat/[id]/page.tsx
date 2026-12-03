@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
 import { slotsConfigured } from "@/src/core";
-import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
+import { compactionInFlight, readChatShared, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,8 @@ export default async function ChatPage({
 	searchParams: Promise<{ prompt?: string; lhSplit?: string | string[] }>;
 }) {
 	const [{ id }, { prompt, lhSplit }] = await Promise.all([params, searchParams]);
-	const chat = getChat(id);
+	// LOCAL PATCH (send-smoothness): read-only render, shared parse.
+	const chat = readChatShared(id);
 	if (!chat) notFound();
 	// The persistent setup CTA's seed (BYOK, owner 2026-09-22): slotsConfigured
 	// over the settings record, server-read — the same gate home/new read. The

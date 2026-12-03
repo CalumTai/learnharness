@@ -78,14 +78,61 @@ function getChat(id: string): ChatRecord | null {
 	return parsed as ChatRecord;
 }
 
+/** LOCAL PATCH (send-smoothness): a SHARED, read-only parse of a chat for
+ *  read paths (the session page, ?meta=1, stats, coverage). Opening a long
+ *  session used to parse its 16 MB file about seven times. The object is
+ *  kept until the file's size or mtime changes; callers must not mutate it
+ *  (every writer uses getChat, which always returns a private copy). */
+const sharedReads = new Map<string, { stamp: string; record: ChatRecord }>();
+export function readChatShared(id: string): ChatRecord | null {
+	let stamp: string;
+	try { const st = fs.statSync(/* turbopackIgnore: true */ chatFile(id)); stamp = `${st.mtimeMs}:${st.size}`; }
+	catch { sharedReads.delete(id); return null; }
+	const hit = sharedReads.get(id);
+	if (hit && hit.stamp === stamp) { sharedReads.delete(id); sharedReads.set(id, hit); return hit.record; }
+	const record = getChat(id);
+	if (!record) return null;
+	sharedReads.set(id, { stamp, record });
+	while (sharedReads.size > 3) sharedReads.delete(sharedReads.keys().next().value!);
+	return record;
+}
+
+/** LOCAL PATCH (send-smoothness): listChats used to parse EVERY chat file
+ *  (180 MB on a heavy install, ~2 s on an Intel Mac) on each call, and the
+ *  sidebar polls it every few seconds, so the server was busy re-reading
+ *  files most of the time and every other request queued behind it. A
+ *  file's summary is now kept until its size or mtime changes. Callers get
+ *  a fresh shallow copy, so nothing they do can touch the cache. */
+const summaryCache = new Map<string, { stamp: string; summary: ChatSummary | null }>();
+
 function listChats(): ChatSummary[] {
 	try {
 		fs.mkdirSync(PATHS.chats, { recursive: true });
-		return fs
-			.readdirSync(/* turbopackIgnore: true */ PATHS.chats)
-			.filter((f) => f.endsWith(".json"))
-			.map((f) => getChat(f.slice(0, -5)))
-			.filter((r): r is ChatRecord => r !== null)
+		const files = fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats).filter((f) => f.endsWith(".json"));
+		const present = new Set<string>();
+		const out: ChatSummary[] = [];
+		for (const f of files) {
+			const id = f.slice(0, -5);
+			present.add(id);
+			let stamp: string;
+			try { const st = fs.statSync(/* turbopackIgnore: true */ chatFile(id)); stamp = `${st.mtimeMs}:${st.size}`; }
+			catch { continue; }
+			const hit = summaryCache.get(id);
+			const summary = hit && hit.stamp === stamp ? hit.summary : summarizeChat(id);
+			if (!hit || hit.stamp !== stamp) summaryCache.set(id, { stamp, summary });
+			if (summary) out.push({ ...summary });
+		}
+		for (const id of summaryCache.keys()) if (!present.has(id)) summaryCache.delete(id);
+		return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+	} catch {
+		return [];
+	}
+}
+
+function summarizeChat(id: string): ChatSummary | null {
+	const record = getChat(id);
+	if (!record) return null;
+	return [record]
 			.map(({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary }) => {
 				// Per-record isolation (Wave B): a record whose messages fail the
 				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
@@ -118,12 +165,7 @@ function listChats(): ChatSummary[] {
 					console.error(`[chat ${summary.id}] summary projection failed:`, err);
 					return null;
 				}
-			})
-			.filter((s) => s !== null)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	} catch {
-		return [];
-	}
+			})[0] ?? null;
 }
 
 /** Persist the full native message list (the record IS the agent state —
