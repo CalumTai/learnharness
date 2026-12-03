@@ -34,7 +34,7 @@
 
 import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
-import { modelSolutionForConclude, PRACTICE_CONCLUDE_TOOL, problemInputForConclude, SEND_TO_USER_TOOL, sendToUserText, pluginQuestionResultMatches } from "./native-messages.ts";
+import { modelSolutionForConclude, PRACTICE_CONCLUDE_TOOL, problemInputForConclude, SEND_TO_USER_TOOL, sendToUserText, repeatsEarlierProse, restatesDelivered, pluginQuestionResultMatches } from "./native-messages.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionCancellation, type PluginQuestionAnnotationRead } from "./plugin-questions.ts";
 import { pluginProblemForCall, type PluginProblemSnapshot } from "./plugin-problems.ts";
 import { activeCompactionOf, type CompactionDetails } from "./compaction.ts";
@@ -184,8 +184,14 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 	// user (full history is never hidden); only the MODEL's context jumps.
 	const compaction = activeCompactionOf(messages);
 
+	// LOCAL PATCH (no-repeat-after-send): prose delivered by send_to_user
+	// since the learner last spoke or answered; a later text-only reply in
+	// the same turn that restates it is not shown again.
+	let deliveredThisTurn: string[] = [];
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
+		if (role === "user") deliveredThisTurn = [];
+		else if (role === "toolResult" && (QUESTION_TOOLS as readonly string[]).includes((m as { toolName?: string }).toolName ?? "")) deliveredThisTurn = [];
 
 		if (compaction && m.id === compaction.details.firstKeptMessageId) {
 			out.push({
@@ -243,8 +249,20 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 			// back to a spinner mid-transcript; live cards belong at the
 			// bottom, and this gate is what puts them there by construction).
 			const streamingMessage = live?.streamingIds.has(m.id) === true;
+			const shownProse: string[] = [];
+			const sendsHere = assistant.content.some((b) => b.type === "toolCall" && b.name === SEND_TO_USER_TOOL);
+			const delivered = sendsHere ? [] : deliveredThisTurn;
+			if (!(assistant.stopReason === "error" || assistant.stopReason === "aborted")) {
+				for (const b of assistant.content) {
+					const t = sendToUserText(b);
+					if (t !== undefined && !outputErrors.has((b as { id: string }).id)) deliveredThisTurn.push(t);
+				}
+			}
 			for (const [contentIndex, block] of assistant.content.entries()) {
 				if (block.type === "text") {
+					if (repeatsEarlierProse(block.text, shownProse)) continue;
+					if (delivered.length && restatesDelivered(block.text, delivered)) continue;
+					shownProse.push(block.text);
 					rest.push({ type: "text", id: `${m.id}-t${textN++}`, text: block.text, state: "done" });
 				} else if (block.type === "thinking") {
 					if (!streamingMessage && block.thinking.trim().length === 0) continue;
@@ -275,7 +293,9 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 							rest.push(part);
 						} else {
 							const text = sendToUserText(block);
-							if (text !== undefined) {
+							// Same words already written as plain text: show them once.
+							if (text !== undefined && !repeatsEarlierProse(text, shownProse)) {
+								shownProse.push(text);
 								rest.push({ type: "text", id: `${m.id}-t${textN++}`, text, state: "done" });
 							}
 						}

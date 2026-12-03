@@ -79,7 +79,7 @@ describe("path-only preload bridge", () => {
 		const f = fixture(() => "");
 		assert.deepEqual(Object.keys(f.bridge).sort(), [
 			"chatgpt", "checkForUpdates", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom",
-			"installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "openPluginWindow", "platform", "setAppearance", "split", "subscriptions", "takeStartupMessage", "wispr",
+			"installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "openPluginWindow", "phone", "platform", "setAppearance", "split", "subscriptions", "takeStartupMessage", "wispr",
 		]);
 		assert.equal(f.bridge.platform, "darwin");
 		for (const name of ["webUtils", "ipcRenderer", "electron", "fs", "require", "readFile", "writeFile", "uploadFile", "openPath"]) {
@@ -111,6 +111,13 @@ describe("path-only preload bridge", () => {
 		await f.bridge.wispr.use("Handy");
 		await f.bridge.wispr.use("/bin/sh");
 		assert.deepEqual(f.invoked, [["lh:wispr", "available"], ["lh:wispr", "start"], ["lh:wispr", "stop"], ["lh:wispr", "engines"], ["lh:wispr", "use-handy"], ["lh:wispr", "use-wispr"]]);
+		// LOCAL PATCH (phone-mode): fixed ops; arguments never reach main.
+		f.invoked.length = 0;
+		const phone = (f.bridge as unknown as { phone: Record<"status" | "start" | "stop", (...a: unknown[]) => Promise<unknown>> }).phone;
+		await phone.status("https://evil.example");
+		await phone.start("rm -rf /");
+		await phone.stop();
+		assert.deepEqual(f.invoked, [["lh:phone", "status"], ["lh:phone", "start"], ["lh:phone", "stop"]]);
 	});
 
 	it("retains context isolation, sandbox and disabled Node integration in the production window", () => {

@@ -398,7 +398,7 @@ function answeredQuestionMarkdown(result: ToolResultMessage, input: Record<strin
 }
 
 /** An OPEN question: the learner-visible half only — never the key. */
-function openQuestionMarkdown(tool: string, input: unknown, toolCallId: string): string | null {
+function openQuestionMarkdown(tool: string, input: unknown, toolCallId: string, shuffle = true): string | null {
 	if (!input || typeof input !== "object") return null;
 	const args = input as Record<string, unknown>;
 	const question = typeof args.question === "string" ? args.question.trim() : "";
@@ -411,7 +411,7 @@ function openQuestionMarkdown(tool: string, input: unknown, toolCallId: string):
 		// Interpret the options and selection mode exactly as the dock does.
 		const parsed = parseQuestionInput(tool, input);
 		if (parsed && "options" in parsed) {
-			const { options, optionOrder } = questionDisplayOptions(parsed.options, toolQuestionKind(tool), parsed.multiSelect === true, toolCallId);
+			const { options, optionOrder } = questionDisplayOptions(parsed.options, toolQuestionKind(tool), parsed.multiSelect === true, toolCallId, shuffle);
 			if (options.length > 0) lines.push(options.map((o, index) => {
 				const letter = displayedOptionLetter(optionOrder, index + 1);
 				return letter ? `- ${letter}. ${o.label}` : `${index + 1}. ${o.label}`;
@@ -454,7 +454,7 @@ function problemMarkdown(args: { statement?: unknown } | undefined, open: boolea
  * thinking, answered/open questions and practice problems render; other
  * tool traffic and scaffolding markers do not.
  */
-export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
+export function sideChatLessonDocument(messages: readonly LhMessage[], { shuffleQuizOptions = true }: { shuffleQuizOptions?: boolean } = {}): string {
 	const blocks: string[] = [];
 	let start = 0;
 	const marker = activeCompactionOf(messages);
@@ -506,7 +506,7 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 	for (const m of messages.slice(0, start)) {
 		if (m.role === "assistant") for (const block of m.content) {
 			if (block.type === "toolCall" && openQuestions.has(block.id)) {
-				const open = openQuestionMarkdown(block.name, block.arguments, block.id);
+				const open = openQuestionMarkdown(block.name, block.arguments, block.id, shuffleQuizOptions);
 				if (open) blocks.push(open);
 			}
 		}
@@ -528,7 +528,7 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 			}
 			for (const block of assistant.content) {
 				if (block.type === "toolCall" && openQuestions.has(block.id)) {
-					const open = openQuestionMarkdown(block.name, block.arguments, block.id);
+					const open = openQuestionMarkdown(block.name, block.arguments, block.id, shuffleQuizOptions);
 					if (open) blocks.push(open);
 				}
 			}

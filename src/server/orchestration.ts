@@ -1,4 +1,5 @@
 import { stores } from "./stores.ts";
+import { chatTitle, listChatIds } from "./orchestration-link.ts";
 import { sourceDirectory } from "./source-organization.ts";
 import { readSettings } from "../store/settings.ts";
 import { orchestrationStore } from "../store/orchestration.ts";
@@ -7,7 +8,7 @@ import {
 	emptyOrchestration, layeredContext, parseFolderConfigInput, parseThreadProposal, threadForChunk,
 	PROPOSE_THREADS_TOOL, type LayeredContext, type OrchestrationState,
 } from "../core/orchestration.ts";
-import { orderKey } from "../core/source-organization.ts";
+import { orderKey, placementOf } from "../core/source-organization.ts";
 
 /** LOCAL PATCH (folder-orchestrator): server side of folder orchestration. */
 export class OrchestrationInputError extends Error {}
@@ -18,7 +19,14 @@ const now = () => new Date().toISOString();
  * orchestration file must not stop a study session (it just loses the layer). */
 export function orchestrationContextFor(chatId: string): LayeredContext {
 	try {
-		return layeredContext(orchestrationStore.read(), stores.sourceOrganizationStore.read(), chatId);
+		const context = layeredContext(orchestrationStore.read(), stores.sourceOrganizationStore.read(), chatId);
+		// LOCAL PATCH (folder-tools): the orchestrator sees its live folder tree.
+		if (context.orchestrates) {
+			try {
+				context.instructions = [...context.instructions, `# Your folder tree right now\n\nThis is the sidebar inside your folder at the start of this turn (subfolders and sessions, in the learner's order). Refer to folders by name, path or id in your tools.\n\n${folderTreeText(context.orchestrates)}`];
+			} catch (error) { console.error("[orchestration] folder tree unavailable:", error); }
+		}
+		return context;
 	} catch (error) {
 		console.error("[orchestration] context unavailable:", error);
 		return { instructions: [], tools: {}, orchestrates: null };
@@ -100,7 +108,12 @@ export function changeOrchestration(raw: unknown): { state: OrchestrationState; 
 		if (typeof orchestratorChatId !== "string") throw new OrchestrationInputError("Invalid thread request.");
 		const folderId = Object.entries(state.folders).find(([, c]) => c.orchestratorChatId === orchestratorChatId)?.[0];
 		if (!folderId) throw new OrchestrationInputError("This chat is no longer a folder orchestrator.");
-		const folder = requireFolder(folderId);
+		const root = requireFolder(folderId);
+		// LOCAL PATCH (folder-tools): a session may start in any subfolder of
+		// the orchestrator's folder (r.targetFolderId, already resolved).
+		const folder = typeof r.targetFolderId === "string" && r.targetFolderId !== root.id
+			? (folderSubtree(root.id).includes(r.targetFolderId) ? requireFolder(r.targetFolderId) : (() => { throw new OrchestrationInputError("That folder is outside this orchestrator's folder."); })())
+			: root;
 		if (toolCallId === undefined && chunk === undefined) {
 			// A custom session (no proposal chunk): title + brief only.
 			if (typeof r.title !== "string" || !r.title.trim()) throw new OrchestrationInputError("A custom session needs a title.");
@@ -155,8 +168,13 @@ export function saveFolderSettingsFromChat(folderId: string, input: { instructio
 
 /** The orchestrator's start_thread: a chunk (1-based) of its LATEST proposal,
  * or a custom title + brief. Already-started chunks are reported, not duplicated. */
-export function startThreadFromChat(orchestratorChatId: string, input: { chunk?: number; title?: string; brief?: string }): string {
-	let action: Record<string, unknown> = { action: "spawn-thread", orchestratorChatId, title: input.title, brief: input.brief };
+export function startThreadFromChat(orchestratorChatId: string, input: { chunk?: number; title?: string; brief?: string; folder?: string; autostart?: boolean },
+	kick?: (chatId: string, prompt: string) => void): string {
+	// LOCAL PATCH (folder-tools): `folder` picks a subfolder; the new session
+	// starts its first turn right away unless autostart is false.
+	const rootId = Object.entries(orchestrationStore.read().folders).find(([, c]) => c.orchestratorChatId === orchestratorChatId)?.[0];
+	const targetFolderId = rootId && input.folder?.trim() ? resolveFolderRef(rootId, input.folder) : undefined;
+	let action: Record<string, unknown> = { action: "spawn-thread", orchestratorChatId, title: input.title, brief: input.brief, ...(targetFolderId ? { targetFolderId } : {}) };
 	if (input.chunk !== undefined) {
 		const record = stores.chatStore.getChat(orchestratorChatId);
 		let latest: { id: string; count: number } | undefined;
@@ -176,5 +194,200 @@ export function startThreadFromChat(orchestratorChatId: string, input: { chunk?:
 	}
 	const result = changeOrchestration(action);
 	const title = result.chatId ? stores.chatStore.getChat(result.chatId)?.title : undefined;
-	return `Started the session "${title ?? "new session"}" in this folder. It is in the sidebar; the learner opens it to begin.`;
+	const where = rootId ? folderPath(rootId, targetFolderId ?? rootId) : "this folder";
+	const started = Boolean(kick && result.chatId && result.prompt && input.autostart !== false);
+	if (started) kick!(result.chatId!, result.prompt!);
+	return `Started the session "${title ?? "new session"}" in "${where}". ${started
+		? "Its tutor is already opening the session (probing what the learner knows), so it is ready when the learner opens it from the sidebar."
+		: "It is in the sidebar; the learner opens it to begin."}`;
+}
+
+// ─── LOCAL PATCH (folder-tools): the orchestrator manages its folder tree ──
+
+/** A folder reference from the model: an id, a name, or a path of names
+ * relative to the orchestrator's folder ("MOT", "Papers/MOT", "." = root). */
+function resolveFolderRef(rootId: string, ref: string | undefined): string {
+	const organization = stores.sourceOrganizationStore.read();
+	const within = new Set(folderSubtree(rootId));
+	const raw = (ref ?? "").trim();
+	if (!raw || raw === "." || raw === "/") return rootId;
+	if (within.has(raw)) return raw;
+	if (organization.folders.some((f) => f.id === raw)) throw new Error("That folder is outside this orchestrator's folder.");
+	const rootName = organization.folders.find((f) => f.id === rootId)?.name ?? "";
+	const norm = (s: string) => s.trim().toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ");
+	let parts = raw.split("/").map((p) => p.trim()).filter(Boolean);
+	if (parts.length > 1 && norm(parts[0]!) === norm(rootName)) parts = parts.slice(1);
+	if (parts.length === 1 && norm(parts[0]!) === norm(rootName) && !organization.folders.some((f) => f.parentId === rootId && norm(f.name) === norm(rootName))) return rootId;
+	if (parts.length === 1) {
+		const matches = organization.folders.filter((f) => within.has(f.id) && f.id !== rootId && norm(f.name) === norm(parts[0]!));
+		if (matches.length === 1) return matches[0]!.id;
+		if (matches.length > 1) throw new Error(`"${raw}" matches ${matches.length} folders; give its path (e.g. ${matches.map((m) => folderPath(rootId, m.id)).join(", ")}) or id.`);
+		const loose = organization.folders.filter((f) => within.has(f.id) && f.id !== rootId && norm(f.name).startsWith(norm(parts[0]!)));
+		if (loose.length === 1) return loose[0]!.id;
+		throw new Error(`No subfolder named "${raw}" in this folder. Current tree:\n${folderTreeText(rootId)}`);
+	}
+	let at = rootId;
+	for (const part of parts) {
+		const next = organization.folders.find((f) => f.parentId === at && norm(f.name) === norm(part));
+		if (!next) throw new Error(`No folder "${part}" in "${folderPath(rootId, at)}". Current tree:\n${folderTreeText(rootId)}`);
+		at = next.id;
+	}
+	return at;
+}
+
+/** The orchestrator's folder and every folder under it (cycle-safe). */
+function folderSubtree(rootId: string): string[] {
+	const organization = stores.sourceOrganizationStore.read();
+	const out: string[] = [];
+	const walk = (id: string) => {
+		if (out.includes(id)) return;
+		out.push(id);
+		for (const f of organization.folders) if (f.parentId === id) walk(f.id);
+	};
+	walk(rootId);
+	return out;
+}
+
+function folderPath(rootId: string, folderId: string): string {
+	const organization = stores.sourceOrganizationStore.read();
+	const names: string[] = [];
+	const seen = new Set<string>();
+	for (let id: string | null = folderId; id && !seen.has(id);) {
+		seen.add(id);
+		const f = organization.folders.find((x) => x.id === id);
+		if (!f) break;
+		names.unshift(f.name);
+		if (id === rootId) break;
+		id = f.parentId;
+	}
+	return names.join("/");
+}
+
+/** The tree as the orchestrator sees it: folders (with ids) and their
+ * sessions, in sidebar order. */
+export function folderTreeText(rootId: string): string {
+	// LOCAL PATCH (send-smoothness): organization file + cached titles, not
+	// sourceDirectory.read() (which parses every chat file, ~0.7 s per turn).
+	const organization = stores.sourceOrganizationStore.read();
+	const state = readOrchestration();
+	const chats = listChatIds().map((id) => ({ id, label: chatTitle(id) }));
+	const orchestratorId = state.folders[rootId]?.orchestratorChatId;
+	const lines: string[] = [];
+	const walk = (folderId: string, depth: number, seen: Set<string>) => {
+		const folder = organization.folders.find((f) => f.id === folderId);
+		if (!folder || seen.has(folderId)) return;
+		seen.add(folderId);
+		const pad = "  ".repeat(depth);
+		lines.push(`${pad}- 📁 ${folder.name}  (folder id: ${folder.id})`);
+		const order = organization.order?.[orderKey(folderId)] ?? [];
+		const rank = (id: string) => { const i = order.indexOf(id); return i < 0 ? Number.MAX_SAFE_INTEGER : i; };
+		const kids: { id: string; line: () => void; name: string }[] = [];
+		for (const f of organization.folders) if (f.parentId === folderId) kids.push({ id: f.id, name: f.name, line: () => walk(f.id, depth + 1, seen) });
+		for (const c of chats) if (placementOf(organization, c.id)?.folderId === folderId) {
+			const tag = c.id === orchestratorId ? " [you, the orchestrator]" : "";
+			kids.push({ id: c.id, name: c.label ?? c.id, line: () => lines.push(`${pad}  - 💬 ${c.label ?? "(untitled)"}${tag}  (session id: ${c.id})`) });
+		}
+		kids.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
+		for (const k of kids) k.line();
+	};
+	walk(rootId, 0, new Set());
+	return lines.join("\n");
+}
+
+function placeAt(kind: "source" | "folder", id: string, parentId: string, position: "top" | "bottom" | undefined) {
+	if (!position) {
+		sourceDirectory.change({ action: "move", kind, id, parentId });
+		return;
+	}
+	const organization = stores.sourceOrganizationStore.read();
+	const existing = (organization.order?.[orderKey(parentId)] ?? []).filter((x) => x !== id);
+	// Keep everything already shown in this folder in its current visible
+	// order, so a top/bottom placement doesn't reshuffle the rest.
+	const directory = sourceDirectory.read();
+	const siblings = [
+		...organization.folders.filter((f) => f.parentId === parentId && f.id !== id).map((f) => ({ id: f.id, name: f.name, folder: true })),
+		...directory.sources.filter((s) => s.kind === "chat" && s.id !== id && placementOf(organization, s.id)?.folderId === parentId).map((s) => ({ id: s.id, name: s.label ?? "", folder: false })),
+	].sort((a, b) => {
+		const ra = existing.indexOf(a.id), rb = existing.indexOf(b.id);
+		if (ra >= 0 || rb >= 0) { if (ra < 0) return 1; if (rb < 0) return -1; return ra - rb; }
+		if (a.folder !== b.folder) return a.folder ? -1 : 1;
+		return a.name.localeCompare(b.name);
+	}).map((x) => x.id);
+	const order = position === "top" ? [id, ...siblings] : [...siblings, id];
+	sourceDirectory.change({ action: "arrange", kind, id, parentId, order });
+}
+
+/** The orchestrator's manage_folders. Everything stays inside its folder. */
+export function manageFoldersFromChat(rootId: string, input: { action: string; folder?: string; parent?: string; name?: string; position?: "top" | "bottom"; move_contents_up?: boolean }): string {
+	const organization = stores.sourceOrganizationStore.read();
+	const nameOf = (id: string) => organization.folders.find((f) => f.id === id)?.name ?? id;
+	const after = () => `\n\nFolder tree now:\n${folderTreeText(rootId)}`;
+	if (input.action === "create") {
+		const name = input.name?.trim();
+		if (!name) throw new Error("A new folder needs a name.");
+		const parentId = resolveFolderRef(rootId, input.parent ?? input.folder);
+		const clash = organization.folders.find((f) => f.parentId === parentId && f.name.trim().toLowerCase() === name.toLowerCase());
+		if (clash) return `A folder "${clash.name}" already exists there (folder id: ${clash.id}); nothing new was created.${after()}`;
+		const created = sourceDirectory.change({ action: "create-folder", name, parentId }).createdFolderId;
+		if (created && input.position) placeAt("folder", created, parentId, input.position);
+		return `Created the folder "${name}" in "${folderPath(rootId, parentId)}".${after()}`;
+	}
+	const folderId = resolveFolderRef(rootId, input.folder);
+	if (folderId === rootId) throw new Error("That is the orchestrator's own folder. Only its subfolders can be renamed, moved or deleted here; the learner manages the folder itself from the sidebar.");
+	if (input.action === "rename") {
+		const name = input.name?.trim();
+		if (!name) throw new Error("Renaming needs the new name.");
+		const old = nameOf(folderId);
+		sourceDirectory.change({ action: "rename-folder", id: folderId, name });
+		return `Renamed "${old}" to "${name}".${after()}`;
+	}
+	if (input.action === "move") {
+		const parentId = resolveFolderRef(rootId, input.parent ?? ".");
+		if (folderSubtree(folderId).includes(parentId)) throw new Error("A folder cannot be moved into itself or its own subfolders.");
+		placeAt("folder", folderId, parentId, input.position);
+		return `Moved "${nameOf(folderId)}" into "${folderPath(rootId, parentId)}"${input.position ? ` (${input.position})` : ""}.${after()}`;
+	}
+	if (input.action === "delete") {
+		const directory = sourceDirectory.read();
+		const parentId = organization.folders.find((f) => f.id === folderId)?.parentId ?? rootId;
+		const childFolders = organization.folders.filter((f) => f.parentId === folderId);
+		const childSources = directory.sources.filter((s) => s.kind !== "missing" && placementOf(organization, s.id)?.folderId === folderId);
+		if (childFolders.length || childSources.length) {
+			if (!input.move_contents_up) {
+				throw new Error(`"${nameOf(folderId)}" is not empty (${childSources.length} session${childSources.length === 1 ? "" : "s"}, ${childFolders.length} subfolder${childFolders.length === 1 ? "" : "s"}). Sessions are never deleted by you: move them out first, or pass move_contents_up: true to move everything into "${folderPath(rootId, parentId)}" and then remove the folder.`);
+			}
+			for (const f of childFolders) sourceDirectory.change({ action: "move", kind: "folder", id: f.id, parentId });
+			for (const s of childSources) sourceDirectory.change({ action: "move", kind: "source", id: s.id, parentId });
+		}
+		const name = nameOf(folderId);
+		sourceDirectory.change({ action: "delete-folder", id: folderId });
+		const state = orchestrationStore.read();
+		if (state.folders[folderId]) { delete state.folders[folderId]; orchestrationStore.write(state); }
+		return `Deleted the folder "${name}"${childFolders.length || childSources.length ? `; its contents moved into "${folderPath(rootId, parentId)}"` : ""}. No session was deleted.${after()}`;
+	}
+	throw new Error(`Unknown action "${input.action}". Use create, rename, move or delete.`);
+}
+
+/** The orchestrator's move_session: a session (id or exact title) already in
+ * its folder tree goes to another folder in the tree, optionally top/bottom. */
+export function moveSessionFromChat(rootId: string, input: { session: string; folder?: string; position?: "top" | "bottom" }): string {
+	const directory = sourceDirectory.read();
+	const organization = directory.organization;
+	const within = new Set(folderSubtree(rootId));
+	const inTree = directory.sources.filter((s) => s.kind === "chat" && within.has(placementOf(organization, s.id)?.folderId ?? ""));
+	const ref = input.session.trim();
+	let session = inTree.find((s) => s.id === ref);
+	if (!session) {
+		const norm = (x: string) => x.trim().toLowerCase();
+		const exact = inTree.filter((s) => norm(s.label ?? "") === norm(ref));
+		const loose = exact.length ? exact : inTree.filter((s) => norm(s.label ?? "").includes(norm(ref)));
+		if (loose.length > 1) throw new Error(`"${ref}" matches ${loose.length} sessions; use the session id. Current tree:\n${folderTreeText(rootId)}`);
+		session = loose[0];
+	}
+	if (!session) throw new Error(`No session "${ref}" in this folder tree (you can only move sessions that are already inside it). Current tree:\n${folderTreeText(rootId)}`);
+	const target = resolveFolderRef(rootId, input.folder);
+	placeAt("source", session.id, target, input.position);
+	const state = orchestrationStore.read();
+	if (state.threads[session.id]) { state.threads[session.id]!.folderId = target; orchestrationStore.write(state); }
+	return `Moved "${session.label}" into "${folderPath(rootId, target)}"${input.position ? ` (${input.position})` : ""}.\n\nFolder tree now:\n${folderTreeText(rootId)}`;
 }

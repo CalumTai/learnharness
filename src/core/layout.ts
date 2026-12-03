@@ -200,6 +200,135 @@ export interface SimOptions {
 		clusters: ReadonlyArray<{ members: ReadonlyArray<string> }>;
 		strength: number;
 	};
+	/** LABEL-AWARE COLLISION (tidy layout, 2026-11-30): each node's
+	 *  footprint — disc plus the name label hanging under it — as a box
+	 *  relative to the node centre. Present = a rectangle collision force
+	 *  keeps footprints from overlapping, so labels never pile up.
+	 *  Absent = no collision (legacy). See estimateLabelBox. */
+	boxes?: ReadonlyMap<string, LabelBox>;
+	/** Cluster territories (tidy patch): strength of the push that keeps
+	 *  nodes out of OTHER clusters' discs. 0/absent = off. Needs
+	 *  clusterPull's partition. */
+	clusterSeparation?: number;
+	/** Target width/height of the resting layout (tidy layout): gravity
+	 *  pulls x by strength/√aspect and y by strength×√aspect, so the graph
+	 *  rests with extents ≈ aspect : 1 and fills a wide viewport instead
+	 *  of a circle. Off-mode only. Default 1. */
+	aspect?: number;
+}
+
+/** A node's footprint relative to its centre: x ∈ [−hw, hw],
+ *  y ∈ [top, bottom] (canvas y grows downward; labels hang below). */
+export interface LabelBox {
+	hw: number;
+	top: number;
+	bottom: number;
+}
+
+/** Mirrors graph-canvas's label geometry: wrap width 170 world units at
+ *  label size 12 (scaled), 2.9 units gap under the disc, 1.3 line height.
+ *  Width is ESTIMATED from character count (0.56 em average for the
+ *  medium-weight UI sans) so the server settle and the browser agree
+ *  without a canvas. */
+export function estimateLabelBox(name: string, labelSize: number, nodeSize: number, isImp = false): LabelBox {
+	if (isImp) return { hw: 1, top: -1, bottom: 1 };
+	const charW = 0.56 * labelSize;
+	const maxW = 170 * (labelSize / 12);
+	const lines: number[] = [];
+	for (const word of name.split(/\s+/).filter(Boolean)) {
+		const last = lines.length - 1;
+		if (last >= 0 && (lines[last]! + 1 + word.length) * charW <= maxW) lines[last] = lines[last]! + 1 + word.length;
+		else lines.push(word.length);
+	}
+	let w = 0;
+	for (const len of lines) w = Math.max(w, Math.min(maxW, len * charW));
+	return {
+		hw: Math.max(nodeSize, w / 2),
+		top: -nodeSize,
+		bottom: nodeSize + 2.9 + lines.length * labelSize * 1.3,
+	};
+}
+
+/** Padding between footprints (world units). */
+const BOX_PAD = 2;
+
+/**
+ * Rectangle collision (tidy layout, 2026-11-30): d3.forceCollide's
+ * velocity-space resolution, but on axis-aligned footprints — node
+ * labels are wide and short, so circles would waste most of the space.
+ * Overlaps resolve along the shallower axis, half to each node. A
+ * uniform grid keeps it O(n) per pass. Deterministic, allocation per
+ * tick only for the grid.
+ */
+export function forceBoxCollide(
+	nodes: LayoutNode[],
+	boxes: ReadonlyMap<string, LabelBox>,
+	strength = 0.7,
+	iterations = 2,
+): (alpha: number) => void {
+	const n = nodes.length;
+	const fallback: LabelBox = { hw: 1, top: -1, bottom: 1 };
+	const box = nodes.map((nd) => boxes.get(nd.id) ?? fallback);
+	let cw = 1;
+	let ch = 1;
+	for (const b of box) {
+		cw = Math.max(cw, 2 * b.hw + BOX_PAD);
+		ch = Math.max(ch, b.bottom - b.top + BOX_PAD);
+	}
+	const L = new Float64Array(n);
+	const R = new Float64Array(n);
+	const T = new Float64Array(n);
+	const B = new Float64Array(n);
+	const key = (gx: number, gy: number): number => gx * 92821 + gy;
+	return () => {
+		for (let it = 0; it < iterations; it++) {
+			const grid = new Map<number, number[]>();
+			for (let i = 0; i < n; i++) {
+				const nd = nodes[i]!;
+				const b = box[i]!;
+				const x = (nd.x ?? 0) + (nd.vx ?? 0);
+				const y = (nd.y ?? 0) + (nd.vy ?? 0);
+				L[i] = x - b.hw - BOX_PAD / 2;
+				R[i] = x + b.hw + BOX_PAD / 2;
+				T[i] = y + b.top - BOX_PAD / 2;
+				B[i] = y + b.bottom + BOX_PAD / 2;
+				const k = key(Math.floor(L[i]! / cw), Math.floor(T[i]! / ch));
+				const cell = grid.get(k);
+				if (cell) cell.push(i);
+				else grid.set(k, [i]);
+			}
+			for (let i = 0; i < n; i++) {
+				const gx = Math.floor(L[i]! / cw);
+				const gy = Math.floor(T[i]! / ch);
+				for (let dx = -1; dx <= 1; dx++) {
+					for (let dy = -1; dy <= 1; dy++) {
+						const cell = grid.get(key(gx + dx, gy + dy));
+						if (!cell) continue;
+						for (const j of cell) {
+							if (j <= i) continue;
+							const ox = Math.min(R[i]!, R[j]!) - Math.max(L[i]!, L[j]!);
+							if (ox <= 0) continue;
+							const oy = Math.min(B[i]!, B[j]!) - Math.max(T[i]!, T[j]!);
+							if (oy <= 0) continue;
+							const a = nodes[i]!;
+							const c = nodes[j]!;
+							if (ox < oy) {
+								const s = L[i]! + R[i]! < L[j]! + R[j]! ? -1 : 1;
+								const d = ox * strength * 0.5;
+								a.vx = (a.vx ?? 0) + s * d;
+								c.vx = (c.vx ?? 0) - s * d;
+							} else {
+								const s = T[i]! + B[i]! < T[j]! + B[j]! ? -1 : 1;
+								const d = oy * strength * 0.5;
+								a.vy = (a.vy ?? 0) + s * d;
+								c.vy = (c.vy ?? 0) - s * d;
+							}
+						}
+					}
+				}
+			}
+		}
+	};
 }
 
 /** Link input: edges are undirected for layout purposes. */
@@ -248,6 +377,8 @@ export const INCREMENTAL_GRAVITY = 0.12;
  *  compact enough to read as blobs, weak enough that cluster shape is
  *  still the edge network's). */
 export const CLUSTER_PULL_STRENGTH = 0.15;
+/** Exported: default cluster-territory push (tidy patch). */
+export const CLUSTER_SEPARATION = 0.4;
 
 /**
  * The one force set. Returns a STOPPED simulation — callers drive it
@@ -297,6 +428,7 @@ export function createGraphSimulation(
 		.alphaDecay(options.alphaDecay ?? 0.0228)
 		.velocityDecay(options.velocityDecay ?? 0.4)
 		.stop();
+	if (options.boxes && options.boxes.size > 0) sim.force("collide", forceBoxCollide(nodes, options.boxes));
 
 	// Gravity, mode-projected: in vertical mode the depth force OWNS the
 	// y axis, so gravity goes x-only (it would fight the level lines); in
@@ -369,8 +501,13 @@ export function createGraphSimulation(
 	}
 	const g = options.gravity;
 	if (g && mode === "off") {
-		sim.force("x", forceX<LayoutNode>(g.x).strength(g.strength));
-		sim.force("y", forceY<LayoutNode>(g.y).strength(g.strength));
+		// √aspect each way: measured on a 1.3k-node graph, the resting
+		// bbox aspect then tracks the requested one (1.3→1.34, 1.6→1.57,
+		// 2→2.07), so the live sim can feed the layout's own aspect back
+		// in without the shape drifting drag after drag.
+		const shape = Math.sqrt(Math.min(Math.max(options.aspect ?? 1, 0.4), 3));
+		sim.force("x", forceX<LayoutNode>(g.x).strength(g.strength / shape));
+		sim.force("y", forceY<LayoutNode>(g.y).strength(g.strength * shape));
 	} else if (g) {
 		// Mode-projected gravity, EXACTLY d3's forceX/forceY math (restoring
 		// force × strength × alpha). VERTICAL (owner, 2026-09-30 physics
@@ -458,6 +595,64 @@ export function createGraphSimulation(
 				}
 			}
 		});
+
+		// CLUSTER TERRITORIES (tidy patch, 2026-12-01 — Calum: "L13 is so
+		// hidden inside the connections"): a node inside ANOTHER cluster's
+		// disc (centroid ± 1.2 × its rms radius) is pushed back out, so
+		// clusters stop seeping into each other and unrelated clusters
+		// don't end up under each other's arrows. Off-mode only.
+		const sep = options.clusterSeparation ?? 0;
+		if (sep > 0 && mode === "off") {
+			const cx = new Float64Array(k);
+			const cy = new Float64Array(k);
+			const rr = new Float64Array(k);
+			const cn = new Float64Array(k);
+			sim.force("clusterSeparation", (alpha: number) => {
+				cx.fill(0);
+				cy.fill(0);
+				rr.fill(0);
+				cn.fill(0);
+				for (let i = 0; i < nodes.length; i++) {
+					const c = nodeCluster[i]!;
+					if (c < 0) continue;
+					cx[c] = cx[c]! + (nodes[i]!.x ?? 0);
+					cy[c] = cy[c]! + (nodes[i]!.y ?? 0);
+					cn[c] = cn[c]! + 1;
+				}
+				for (let c = 0; c < k; c++) {
+					if (cn[c]! > 0) {
+						cx[c] = cx[c]! / cn[c]!;
+						cy[c] = cy[c]! / cn[c]!;
+					}
+				}
+				for (let i = 0; i < nodes.length; i++) {
+					const c = nodeCluster[i]!;
+					if (c < 0) continue;
+					const dx = (nodes[i]!.x ?? 0) - cx[c]!;
+					const dy = (nodes[i]!.y ?? 0) - cy[c]!;
+					rr[c] = rr[c]! + dx * dx + dy * dy;
+				}
+				for (let c = 0; c < k; c++) rr[c] = cn[c]! >= 3 ? 1.2 * Math.sqrt(rr[c]! / cn[c]!) + 8 : 0;
+				for (let i = 0; i < nodes.length; i++) {
+					const own = nodeCluster[i]!;
+					const n = nodes[i]!;
+					const x = n.x ?? 0;
+					const y = n.y ?? 0;
+					for (let c = 0; c < k; c++) {
+						if (c === own || rr[c]! === 0) continue;
+						const dx = x - cx[c]!;
+						const dy = y - cy[c]!;
+						const d2 = dx * dx + dy * dy;
+						const r = rr[c]!;
+						if (d2 >= r * r) continue;
+						const d = Math.sqrt(d2) || 1e-6;
+						const push = ((r - d) / d) * sep * alpha;
+						n.vx = (n.vx ?? 0) + dx * push;
+						n.vy = (n.vy ?? 0) + dy * push;
+					}
+				}
+			});
+		}
 	}
 
 	// ── Inference-depth anchoring ────────────────────────────────────────
@@ -531,6 +726,33 @@ export interface IncrementalLayoutOptions {
 	logicalEdges?: ReadonlyArray<LayoutEdge>;
 	/** The imp chain linkage for the midpoint anchor (see SimOptions). */
 	impLinks?: ReadonlyArray<ImpLink>;
+	/** Label footprints for the collision force (see SimOptions.boxes). */
+	boxes?: ReadonlyMap<string, LabelBox>;
+	/** Gravity shape (see SimOptions.aspect). Default: the anchored
+	 *  core's own bbox aspect, so a tidied wide layout stays wide. */
+	aspect?: number;
+}
+
+/** Width/height of a point set's bbox, clamped to a sane range; 1 when
+ *  degenerate. Shared by the settle and the live sim so both keep the
+ *  layout's current shape. */
+export function layoutAspect(points: Iterable<{ x?: number; y?: number }>): number {
+	let minX = Infinity;
+	let maxX = -Infinity;
+	let minY = Infinity;
+	let maxY = -Infinity;
+	let count = 0;
+	for (const p of points) {
+		const x = p.x ?? 0;
+		const y = p.y ?? 0;
+		if (x < minX) minX = x;
+		if (x > maxX) maxX = x;
+		if (y < minY) minY = y;
+		if (y > maxY) maxY = y;
+		count++;
+	}
+	if (count < 3 || maxX - minX < 1e-6 || maxY - minY < 1e-6) return 1;
+	return Math.min(Math.max((maxX - minX) / (maxY - minY), 0.5), 2.5);
 }
 
 /**
@@ -671,6 +893,9 @@ export function incrementalLayout(
 				: options.depthAnchor,
 		logicalEdges: options.logicalEdges,
 		impLinks: options.impLinks,
+		boxes: options.boxes,
+		clusterSeparation: options.boxes ? CLUSTER_SEPARATION : 0,
+		aspect: options.aspect ?? (hasCore ? layoutAspect(anchors.values()) : 1),
 	});
 	const dMode = options.depthAnchor?.mode ?? "off";
 	const dCenter = options.depthAnchor?.center ?? { x: cx, y: cy };

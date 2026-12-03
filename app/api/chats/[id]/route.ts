@@ -1,11 +1,12 @@
-import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
+import { leanForView } from "@/src/core";
+import { compactionInFlight, deleteChatSession, getChat, readChatShared, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
 import { pendingPluginQuestionOf, activeProblemOf } from "@/src/core";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
 	if (new URL(req.url).searchParams.get("view") === "stats") {
 		// Stats refreshes don't adopt history or need plugin availability.
-		const chat = getChat(id);
+		const chat = readChatShared(id);
 		return chat ? Response.json({ turns: chat.turns, pricing: sessionCost(chat) })
 			: Response.json({ error: "Not found" }, { status: 404 });
 	}
@@ -14,7 +15,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	// (settings, coverage, turns/pricing). Long sessions are megabytes; three
 	// such full reads on every session open cost seconds on an Intel Mac.
 	if (new URL(req.url).searchParams.get("meta") === "1") {
-		const chat = getChat(id);
+		const chat = readChatShared(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 		const { imageSnapshots: _images, messages: _messages, tree: _tree, sideChats: _sideChats, extractions: _extractions, ...meta } = chat as typeof chat & Record<"tree" | "sideChats" | "extractions", unknown>;
 		return Response.json({
@@ -27,19 +28,23 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 		});
 	}
 	await reconcilePluginQuestionCompatibility(stores.chatStore, id);
-	let chat = getChat(id);
+	// LOCAL PATCH (instant-open): the shared read-only parse. Views never
+	// render the model-only image copies in tool results, so they are left
+	// out unless `?full=1` asks for the record verbatim.
+	const lean = new URL(req.url).searchParams.get("full") !== "1";
+	let chat = readChatShared(id);
 	if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 	let questionResolver: QuestionTypeResolver | undefined;
 	if (pendingPluginQuestionOf(chat.messages)) {
 		try { questionResolver = await getPluginQuestionTypeResolver(); } catch { /* unavailable fallback */ }
 		// No awaited plugin startup may separate this read from the response projection.
-		chat = getChat(id);
+		chat = readChatShared(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 	}
 	let problemResolver: ProblemTypeResolver | undefined;
 	if (activeProblemOf(chat.messages)?.pluginProblem) {
 		try { problemResolver = (await getPluginHost()).resolveProblemType; } catch { /* unavailable fallback */ }
-		chat = getChat(id);
+		chat = readChatShared(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 	}
 	// turnInFlight lets a returning client re-attach to a running turn
@@ -56,7 +61,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	const { imageSnapshots: _imageSnapshots, ...record } = chat;
 	return Response.json({
 		...record,
-		messages: chat.messages,
+		messages: lean ? leanForView(chat.messages) : chat.messages,
 		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),
 		pluginProblemAvailability: pluginProblemAvailabilityOf(chat, problemResolver),
 		pricing: sessionCost(chat),

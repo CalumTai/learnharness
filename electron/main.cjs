@@ -36,6 +36,7 @@ const { desktopAPIHeaders } = require("./desktop-api.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { randomBytes } = require("node:crypto");
 const { spawn } = require("node:child_process");
+const { createPhoneMode } = require("./phone-mode.cjs"); // LOCAL PATCH (phone-mode)
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
@@ -759,6 +760,23 @@ async function main() {
 			app.removeListener("before-quit", cancelStartup);
 		}
 	}
+
+	// LOCAL PATCH (phone-mode): a second server for phones/iPads on the
+	// tailnet (electron/phone-mode.cjs). Packaged app only: dev servers are
+	// external. Fixed ops; the renderer never passes a command or URL.
+	const phone = devUrl ? null : createPhoneMode({ app, log, serverEntry, dataDir: DATA_DIR, authFile: AUTH_FILE });
+	if (phone) {
+		app.on("before-quit", () => phone.shutdown());
+		process.on("exit", () => phone.shutdown());
+		setTimeout(() => phone.resume(), 4000);
+	}
+	ipcMain.handle("lh:phone", async (event, op) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!phone) return { unavailable: "Phone mode works in the installed app, not in development mode." };
+		if (op === "start") return phone.start();
+		if (op === "stop") return phone.stop();
+		return phone.status();
+	});
 
 	// Renderer controls contain no token/URL/code operation. The separate server
 	// child is the only recipient of credential leases over inherited IPC.

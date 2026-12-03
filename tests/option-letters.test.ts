@@ -20,6 +20,14 @@ function question(kind: "quiz" | "ask", id: string): QuestionData {
 	};
 }
 
+test("with Shuffle quiz options off, quiz options keep the teacher's order and letters still map back", () => {
+	const shuffled = questionDisplayOptions(authored, "quiz", false, "q2");
+	const kept = questionDisplayOptions(authored, "quiz", false, "q2", false);
+	assert.notDeepEqual(shuffled.options, normalizeOptions(authored), "the default still shuffles");
+	assert.deepEqual(kept.options, normalizeOptions(authored));
+	assert.deepEqual({ ...kept.optionOrder }, { A: 1, B: 2, C: 3 });
+});
+
 test("letters map back to authored positions without changing the seeded permutation or grading", () => {
 	const q = question("quiz", "q2");
 	assert.deepEqual(q.options, shuffleOptions(normalizeOptions(authored), seededRandom(q.id)));

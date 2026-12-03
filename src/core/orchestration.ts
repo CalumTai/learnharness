@@ -46,10 +46,25 @@ export interface ThreadConfig {
 	createdAt: string;
 }
 
+/** LOCAL PATCH (orchestrator-link): a note between a folder's orchestrator
+ * and one of its sessions (either direction). */
+export interface OrchestrationMessage {
+	id: string;
+	/** The orchestrated folder (the orchestrator's own folder). */
+	folderId: string;
+	from: string;
+	to: string;
+	kind: "note" | "question";
+	text: string;
+	createdAt: string;
+}
+
 export interface OrchestrationState {
 	version: 1;
 	folders: Record<string, FolderConfig>;
 	threads: Record<string, ThreadConfig>;
+	/** LOCAL PATCH (orchestrator-link): absent in older files. */
+	messages?: OrchestrationMessage[];
 }
 
 export const emptyOrchestration = (): OrchestrationState => ({ version: 1, folders: {}, threads: {} });
@@ -76,6 +91,12 @@ export function parseOrchestration(raw: unknown): OrchestrationState {
 		if (!t || typeof t !== "object" || typeof t.folderId !== "string" || typeof t.createdAt !== "string") return fail();
 		if (t.brief !== undefined && typeof t.brief !== "string") return fail();
 		if (t.from !== undefined && (!t.from || typeof t.from.chatId !== "string" || typeof t.from.toolCallId !== "string" || typeof t.from.chunk !== "number")) return fail();
+	}
+	if (r.messages !== undefined) {
+		if (!Array.isArray(r.messages)) return fail();
+		for (const m of r.messages) {
+			if (!m || typeof m !== "object" || [m.id, m.folderId, m.from, m.to, m.text, m.createdAt].some((x) => typeof x !== "string") || (m.kind !== "note" && m.kind !== "question")) return fail();
+		}
 	}
 	return r as OrchestrationState;
 }
@@ -168,6 +189,13 @@ export function layeredContext(state: OrchestrationState, organization: SourceOr
 export const PROPOSE_THREADS_TOOL = "propose_threads";
 export const UPDATE_FOLDER_SETTINGS_TOOL = "update_folder_settings";
 export const START_THREAD_TOOL = "start_thread";
+export const MANAGE_FOLDERS_TOOL = "manage_folders";
+export const MOVE_SESSION_TOOL = "move_session";
+// LOCAL PATCH (orchestrator-link)
+export const READ_SESSION_TOOL = "read_session";
+export const MESSAGE_SESSION_TOOL = "message_session";
+export const ASK_ORCHESTRATOR_TOOL = "ask_orchestrator";
+export const MESSAGE_ORCHESTRATOR_TOOL = "message_orchestrator";
 
 export interface ThreadProposal {
 	resource: string;
@@ -209,7 +237,9 @@ You are not tutoring in this session. You run a folder of study sessions for the
 - Then propose a split with the ${PROPOSE_THREADS_TOOL} tool: one chunk per session the learner would study on its own, usually one per chapter, or a sensible grouping the learner asked for. Each chunk has a short title (e.g. "Ch. 3 — Eigenvalues") and a brief.
 - A brief is the thread-specific instruction the new session's tutor will read, layered on top of the folder's instructions. Make it self-contained: name the resource and its path, the exact chapter/section/page range to cover, what to assume the learner already covered in earlier chunks, and anything the learner asked for this chunk. The tutor will not see this conversation.
 - Calling ${PROPOSE_THREADS_TOOL} starts nothing. It shows the learner one button per chunk; they start a session when they choose to.
-- When the learner asks you to start a session ("start the first one", "open chapter 7"), call ${START_THREAD_TOOL} with that chunk's number from your latest proposal (1 = first). Add any extra wishes they gave for that session to its brief. Start only what they asked for, one at a time, and never claim a session started unless the tool said so. Then tell them it's in the sidebar inside this folder.
+- When the learner asks you to start a session ("start the first one", "open chapter 7"), call ${START_THREAD_TOOL} with that chunk's number from your latest proposal (1 = first). Add any extra wishes they gave for that session to its brief. Pass \`folder\` to start it inside a subfolder (e.g. the paper's own subfolder). Start only what they asked for, and never claim a session started unless the tool said so. The new session's tutor begins on its own right away, so the learner just opens it from the sidebar; tell them where it is.
+- You organize the sidebar inside your folder. ${MANAGE_FOLDERS_TOOL} creates, renames, moves and deletes subfolders at any depth (sidebar folders, not folders on disk); ${MOVE_SESSION_TOOL} moves a session already in your folder tree into another subfolder or to the top/bottom of one. Your current folder tree (with ids) is shown further down in this prompt, and each of these tools returns the updated tree. Do this when the learner asks, or suggest it when a new paper/topic clearly needs its own subfolder. Deleting a folder never deletes sessions. You can't touch anything outside your folder.
+- Your file tools only read the learner's files; that is separate from the sidebar tools above, which you do have.
 - If the learner wants a different split, call ${PROPOSE_THREADS_TOOL} again with the revised list. Keep chunk order the same as the resource's order.
 
 ## How you talk
