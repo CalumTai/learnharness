@@ -1,3 +1,4 @@
+import { askOrchestratorFromChat, linkContextFor, messageOrchestratorFromChat, messageSessionFromChat, readSessionFromChat } from "./orchestration-link.ts";
 import { manageFoldersFromChat, moveSessionFromChat, orchestrationContextFor, saveFolderSettingsFromChat, startThreadFromChat } from "./orchestration.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -659,6 +660,10 @@ export async function handleChatInput(
 	// steers, usage, extraction) — only the agent differs.
 	const teaching = hasProbeDone(agentMessages);
 	const folderLayer = orchestrationContextFor(chatId);
+	// LOCAL PATCH (orchestrator-link): coverage across the folder's sessions,
+	// notes, and the tools to read/ask/message each other.
+	const link = linkContextFor(chatId);
+	if (link.sections.length) folderLayer.instructions = [...folderLayer.instructions, ...link.sections];
 	// BYOK (owner, 2026-09-22): the conversation chain was resolved by the
 	// turn gate above (chat.model override → strong slot → refused) — the
 	// engine build is pure from here; thinking levels clamp natively.
@@ -746,6 +751,14 @@ export async function handleChatInput(
 				startThread: (input: { chunk?: number; title?: string; brief?: string; folder?: string; autostart?: boolean }) => startThreadFromChat(chatId, input, kickOpeningTurn),
 				manageFolders: (input: { action: string; folder?: string; parent?: string; name?: string; position?: "top" | "bottom"; move_contents_up?: boolean }) => manageFoldersFromChat(folderLayer.orchestrates!, input),
 				moveSession: (input: { session: string; folder?: string; position?: "top" | "bottom" }) => moveSessionFromChat(folderLayer.orchestrates!, input) } : {}),
+			...(link.role ? { link: {
+				role: link.role,
+				readSession: (input: { session: string; page?: number; query?: string }) => readSessionFromChat(chatId, input),
+				...(link.role === "session" ? {
+					askOrchestrator: (input: { question: string }) => askOrchestratorFromChat(chatId, input),
+					messageOrchestrator: (input: { message: string }) => messageOrchestratorFromChat(chatId, input),
+				} : { messageSession: (input: { session: string; message?: string; brief?: string }) => messageSessionFromChat(chatId, input) }),
+			} } : {}),
 		},
 		// Debug (owner, 2026-10-04): teacher/prober raw provider events under
 		// LH_PROVIDER_EVENTS=1 (provider-events.ts); no-op otherwise.
