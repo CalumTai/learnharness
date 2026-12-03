@@ -114,3 +114,5 @@ export * from "./plugin-agents.ts";
 export * from "./orchestration.ts";
 // LOCAL PATCH (graph-groups)
 export * from "./display-groups.ts";
+// LOCAL PATCH (instant-open)
+export * from "./instant-open.ts";

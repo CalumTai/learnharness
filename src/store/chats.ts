@@ -17,6 +17,7 @@ import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSn
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
+import { leanForView, recentForView } from "../core/instant-open.ts";
 import { phaseAt3Lh } from "../core/phases.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
@@ -58,6 +59,64 @@ function createChat(title: string, kind?: "practice"): ChatRecord {
  *  A future-version guard lives on the read side (getChat). */
 function writeChat(record: ChatRecord): void {
 	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+	scheduleWarm(record.id);
+}
+
+/** LOCAL PATCH (instant-open): the session page needs only a chat's title,
+ *  kind and its recent messages. That small "head" is kept per chat (by file
+ *  size+mtime) for EVERY chat: built in the background shortly after the
+ *  server starts (one file at a time, so requests keep flowing) and rebuilt
+ *  3 s after a chat's last write. Opening a session then parses nothing.
+ *  The full parse of the most recent chats is kept warm too (readChatShared)
+ *  for the reads that follow the first paint. */
+export interface ChatHead { id: string; title: string; kind: ChatRecord["kind"]; messages: LhMessage[]; partial: boolean }
+const heads = new Map<string, { stamp: string; head: ChatHead }>();
+function stampOf(id: string): string | null {
+	try { const st = fs.statSync(/* turbopackIgnore: true */ chatFile(id)); return `${st.mtimeMs}:${st.size}`; } catch { return null; }
+}
+function buildHead(id: string, record: ChatRecord | null, stamp: string): ChatHead | null {
+	if (!record) return null;
+	const recent = recentForView(leanForView(record.messages ?? []));
+	const head: ChatHead = { id: record.id, title: record.title, kind: record.kind, messages: recent.messages, partial: recent.partial };
+	heads.set(id, { stamp, head });
+	return head;
+}
+export function readChatHead(id: string): ChatHead | null {
+	const stamp = stampOf(id);
+	if (!stamp) { heads.delete(id); return null; }
+	const hit = heads.get(id);
+	if (hit && hit.stamp === stamp) return hit.head;
+	return buildHead(id, readChatShared(id), stamp);
+}
+const warmTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function scheduleWarm(id: string, delay = 3000, full = true): void {
+	const old = warmTimers.get(id);
+	if (old) clearTimeout(old);
+	const timer = setTimeout(() => {
+		warmTimers.delete(id);
+		try {
+			const stamp = stampOf(id);
+			if (!stamp || heads.get(id)?.stamp === stamp && !full) return;
+			if (full) readChatHead(id);
+			else buildHead(id, getChat(id), stamp);
+		} catch { /* best effort */ }
+	}, delay);
+	(timer as { unref?: () => void }).unref?.();
+	warmTimers.set(id, timer);
+}
+if (process.env.NODE_ENV !== "test") {
+	const startup = setTimeout(() => {
+		try {
+			const all = fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats).filter((f) => f.endsWith(".json"))
+				.map((f) => { try { return { id: f.slice(0, -5), t: fs.statSync(/* turbopackIgnore: true */ chatFile(f.slice(0, -5))).mtimeMs }; } catch { return null; } })
+				.filter((x): x is { id: string; t: number } => x !== null)
+				.sort((a, b) => b.t - a.t);
+			// Newest first: the 4 newest keep their full parse; the rest only
+			// keep a head (their full parse is dropped right away).
+			all.forEach((r, i) => scheduleWarm(r.id, 300 + i * 700, i < 4));
+		} catch { /* no chats yet */ }
+	}, 3000);
+	(startup as { unref?: () => void }).unref?.();
 }
 
 function getChat(id: string): ChatRecord | null {
@@ -93,7 +152,7 @@ export function readChatShared(id: string): ChatRecord | null {
 	const record = getChat(id);
 	if (!record) return null;
 	sharedReads.set(id, { stamp, record });
-	while (sharedReads.size > 3) sharedReads.delete(sharedReads.keys().next().value!);
+	while (sharedReads.size > 4) sharedReads.delete(sharedReads.keys().next().value!);
 	return record;
 }
 

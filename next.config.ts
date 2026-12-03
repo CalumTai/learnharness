@@ -10,7 +10,11 @@ const nextConfig: NextConfig = {
 	// Leave multipart headroom above the 25 MiB file allowance. This is a
 	// proxy buffer, not a rejection gate: the import route also bounds reads,
 	// validates actual file bytes and handles incomplete multipart bodies.
-	experimental: { proxyClientMaxBodySize: MAX_IMPORT_BODY_BYTES },
+	// LOCAL PATCH (instant-open): keep a prefetched or visited session page
+	// in the client router cache for 30 s, so opening it after a hover (or
+	// going back to it) needs no server round trip. The view still syncs
+	// with the server right after it shows.
+	experimental: { proxyClientMaxBodySize: MAX_IMPORT_BODY_BYTES, staleTimes: { dynamic: 30, static: 180 } },
 	// Desktop target (Electron wrapper, 2026-09-17): standalone output = a
 	// self-contained .next/standalone/server.js the Electron shell spawns
 	// on 127.0.0.1. Harmless for plain web deploys (extra build output).
