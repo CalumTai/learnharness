@@ -1,4 +1,5 @@
 import { stores } from "./stores.ts";
+import { chatTitle, listChatIds } from "./orchestration-link.ts";
 import { sourceDirectory } from "./source-organization.ts";
 import { readSettings } from "../store/settings.ts";
 import { orchestrationStore } from "../store/orchestration.ts";
@@ -265,10 +266,11 @@ function folderPath(rootId: string, folderId: string): string {
 /** The tree as the orchestrator sees it: folders (with ids) and their
  * sessions, in sidebar order. */
 export function folderTreeText(rootId: string): string {
-	const directory = sourceDirectory.read();
-	const organization = directory.organization;
+	// LOCAL PATCH (send-smoothness): organization file + cached titles, not
+	// sourceDirectory.read() (which parses every chat file, ~0.7 s per turn).
+	const organization = stores.sourceOrganizationStore.read();
 	const state = readOrchestration();
-	const chats = directory.sources.filter((s) => s.kind === "chat");
+	const chats = listChatIds().map((id) => ({ id, label: chatTitle(id) }));
 	const orchestratorId = state.folders[rootId]?.orchestratorChatId;
 	const lines: string[] = [];
 	const walk = (folderId: string, depth: number, seen: Set<string>) => {

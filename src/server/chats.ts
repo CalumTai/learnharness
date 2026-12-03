@@ -23,6 +23,7 @@ import { sideChats } from "./side-chat.ts";
  */
 
 export const { createChat, getChat, listChats } = stores.chatStore;
+import { readChatShared } from "../store/chats.ts";
 export { titleFromPrompt };
 export type { ChatDeleteMode, ChatDeletionStats } from "../core/graph-deletion.ts";
 
@@ -207,7 +208,8 @@ export interface SessionCoverage {
 /** The per-session coverage block (see SessionCoverage). Null when the
  *  chat doesn't exist — callers own the 404. */
 export function sessionCoverage(chatId: string): SessionCoverage | null {
-	const record = stores.chatStore.getChat(chatId);
+	// LOCAL PATCH (send-smoothness): read-only, so the shared parse.
+	const record = readChatShared(chatId);
 	if (!record) return null;
 	const entries = stores.graphStore.readCoverage();
 	// Wave B: the record is native history — coverage reads through the

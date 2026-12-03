@@ -364,6 +364,12 @@ export function Chat({
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
+	// LOCAL PATCH (send-smoothness): rows only become "older" (CSS
+	// content-visibility:auto with an 800px placeholder) one turn LATER.
+	// Marking the reply you were just reading the moment you press Enter
+	// swapped its real height for the 800px estimate for a frame; the
+	// scroller clamped upward and then glided back down (the send jump).
+	const olderRowsBefore = newestTurnFrom > 0 ? newestLearnerTurnFrom(messages.slice(0, newestTurnFrom)) : -1;
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
 
 	// The reattach settled terminal → the sync-and-continue seam (below).
@@ -711,13 +717,32 @@ export function Chat({
 	 * resets still bump a revision so the local field can sync. */
 	const textRef = useRef("");
 	const composerEditRevision = useRef(0);
+	// LOCAL PATCH (send-smoothness): an unsent draft survives switching
+	// sessions or reloading, per session, like a messaging app.
+	const draftKey = `lh.draft.${chatId}`;
+	const saveDraftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const persistDraft = useCallback((v: string) => {
+		if (saveDraftTimer.current) clearTimeout(saveDraftTimer.current);
+		saveDraftTimer.current = setTimeout(() => {
+			try { if (v.trim()) localStorage.setItem(draftKey, v); else localStorage.removeItem(draftKey); } catch { /* storage unavailable */ }
+		}, 300);
+	}, [draftKey]);
 	const applyText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
 		setComposerDraftRevision((revision) => revision + 1);
-	}, []);
+		persistDraft(v);
+	}, [persistDraft]);
 	const recordComposerText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
-	}, []);
+		persistDraft(v);
+	}, [persistDraft]);
+	useEffect(() => {
+		let saved: string | null = null;
+		try { saved = localStorage.getItem(draftKey); } catch { /* storage unavailable */ }
+		if (saved && !textRef.current) applyText(saved);
+		// Only on mount for this session.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [draftKey]);
 	// Local patch (ask-first): set the pending question aside so the learner
 	// can ask or explore in the main thread first. The question resolves as a
 	// set-aside dismissal (silent route, no turn); the composer returns with
@@ -864,10 +889,28 @@ export function Chat({
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
-			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); openingAccepted?.(); attempt.accepted(); };
+			// LOCAL PATCH (send-smoothness): the composer empties the moment
+			// the message is sent (it already shows in the transcript), not
+			// when the server acknowledges ~1-2 s later. If the send is
+			// refused, the text comes back (unless something new was typed).
+			let wasAccepted = false;
+			const clearedNow = supplied === undefined && composerEditRevision.current === capturedRevision && textRef.current.trim() === captured;
+			if (clearedNow) applyText("");
+			const clearedRevision = composerEditRevision.current;
+			const accepted = () => { wasAccepted = true; if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); openingAccepted?.(); attempt.accepted(); };
+			const settled = () => {
+				if (!wasAccepted && clearedNow && composerEditRevision.current === clearedRevision && !textRef.current.trim()) applyText(captured);
+				attempt.refused();
+			};
 			attempt.deliver();
-			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
-			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, attempt.refused);
+			// LOCAL PATCH (send-smoothness): like a messaging app, sending
+			// while scrolled up jumps to the newest message and follows it.
+			const jumpToNewest = () => { try { void scrollContextRef.current?.scrollToBottom({ animation: "instant", ignoreEscapes: false }); } catch { /* not mounted */ } };
+			if (busyRef.current) { const p = steer(prepared.content.text, prepared.content.images, accepted, settled); jumpToNewest(); requestAnimationFrame(jumpToNewest); return p; }
+			const p = send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, settled);
+			jumpToNewest();
+			requestAnimationFrame(jumpToNewest);
+			return p;
 		});
 	};
 
@@ -1920,7 +1963,7 @@ export function Chat({
 										    Rendered WITHOUT the Message wrapper — that is the bubble. */
 											<div
 										data-testid="user-message"
-										data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}
+										data-older-transcript-row={mi < olderRowsBefore ? "" : undefined}
 										/* THE DOCUMENT, ALL-IN (owner rounds two+three, 2026-10-07):
 										    no chat side — the user message is a full-width card-color
 										    BAND, the IDENTICAL geometry as the thinking rows: 5px band
@@ -1940,7 +1983,7 @@ export function Chat({
 												<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
 											</div>
 									) : (
-									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
+									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < olderRowsBefore ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
 												// History window: this group's parts above the slice.

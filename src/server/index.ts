@@ -69,3 +69,5 @@ export { customProviderGet, customProviderMutation } from "./custom-provider-htt
 export * from "./orchestration.ts";
 // LOCAL PATCH (graph-groups)
 export { displayGroupsStore } from "../store/display-groups.ts";
+// LOCAL PATCH (send-smoothness)
+export { readChatShared } from "../store/chats.ts";
