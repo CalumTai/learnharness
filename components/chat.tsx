@@ -367,7 +367,6 @@ export function Chat({
 		const timer = setTimeout(state.load, 1200);
 		return () => { cancelled = true; clearTimeout(timer); };
 		// Once per mounted session.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [chatId]);
 
 	const controller = useOptionalInteractionLayers();
@@ -818,7 +817,6 @@ export function Chat({
 		try { saved = localStorage.getItem(draftKey); } catch { /* storage unavailable */ }
 		if (saved && !textRef.current) applyText(saved);
 		// Only on mount for this session.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [draftKey]);
 	// Local patch (ask-first): set the pending question aside so the learner
 	// can ask or explore in the main thread first. The question resolves as a
