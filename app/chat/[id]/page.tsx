@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
 import { slotsConfigured } from "@/src/core";
-import { compactionInFlight, readChatShared, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
+import { compactionInFlight, readChatHead, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -13,8 +13,9 @@ export default async function ChatPage({
 	searchParams: Promise<{ prompt?: string }>;
 }) {
 	const [{ id }, { prompt }] = await Promise.all([params, searchParams]);
-	// LOCAL PATCH (send-smoothness): read-only render, shared parse.
-	const chat = readChatShared(id);
+	// LOCAL PATCH (instant-open): the cached head (title, kind, recent
+	// messages); nothing is parsed here once the head is warm.
+	const chat = readChatHead(id);
 	if (!chat) notFound();
 	// The persistent setup CTA's seed (BYOK, owner 2026-09-22): slotsConfigured
 	// over the settings record, server-read — the same gate home/new read. The
@@ -30,6 +31,7 @@ export default async function ChatPage({
 				// derived app-side (core/view.ts projectView; GET serves the same
 				// native messages).
 				initialMessages={chat.messages}
+			initialPartial={chat.partial}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={prompt}

@@ -280,6 +280,7 @@ export function Chat({
 	initialError,
 	initialPrompt,
 	initiallyInFlight,
+	initialPartial,
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
@@ -297,6 +298,8 @@ export function Chat({
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
 	initiallyInFlight?: boolean;
+	/** LOCAL PATCH (instant-open): initialMessages is only the recent part. */
+	initialPartial?: boolean;
 	/** A compaction holds the chat's model gate at mount (navigated away
 	 * mid-compaction — the registry is live server state, the
 	 * compaction-changed event already fired). The transcript spinner
@@ -320,6 +323,30 @@ export function Chat({
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
 	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
 		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
+	// LOCAL PATCH (instant-open): the page painted the recent part; the
+	// whole history loads a moment later (appended in front, window kept
+	// stable), or at once when the learner scrolls up to the top of what
+	// is shown. Waiting a little keeps quick session-hopping snappy: the
+	// server isn't busy reading a long history you didn't stay for.
+	const fullHistoryRef = useRef<{ done: boolean; started: boolean; load: () => void }>({ done: !initialPartial, started: false, load: () => {} });
+	useEffect(() => {
+		const state = fullHistoryRef.current;
+		if (state.done) return;
+		let cancelled = false;
+		const load = async (attempt: number) => {
+			if (cancelled || state.done) return;
+			try {
+				const record = await readRecord({ adoption: "append", allowInFlight: true, tolerateHttpFailure: true, isCurrent: () => !cancelled });
+				if (record) { state.done = true; return; }
+			} catch { /* retried below */ }
+			if (attempt < 3 && !cancelled) setTimeout(() => void load(attempt + 1), 1500);
+		};
+		state.load = () => { if (!state.started) { state.started = true; void load(0); } };
+		const timer = setTimeout(state.load, 1200);
+		return () => { cancelled = true; clearTimeout(timer); };
+		// Once per mounted session.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [chatId]);
 
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
@@ -1861,7 +1888,7 @@ export function Chat({
 							)}
 
 							<HistoryAnchor hidden={historyHidden} />
-							<HistorySentinel hidden={historyHidden} onReach={historyWindow.loadEarlier} />
+							<HistorySentinel hidden={historyHidden > 0 || fullHistoryRef.current.done ? historyHidden : 1} onReach={() => { if (historyHidden === 0) fullHistoryRef.current.load(); else historyWindow.loadEarlier(); }} />
 							{messages.map((m, mi) =>
 								// History window: rows wholly above the rendered slice.
 								historyStarts[mi]! + unitsOf(m) <= historyHidden ? null :

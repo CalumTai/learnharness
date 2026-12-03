@@ -312,6 +312,7 @@ export function SessionRow({
 	onOpen,
 	kbdSelected = false,
 	onContextMenu,
+	onPrefetch,
 	depth = 0,
 	compact = false,
 	orchestrator = false,
@@ -327,6 +328,8 @@ export function SessionRow({
 	kbdSelected?: boolean;
 	/** Right-click opens the context menu (wave 6: Rename / Delete). */
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+	/** LOCAL PATCH (instant-open): warm the session's page before the click. */
+	onPrefetch?: () => void;
 	/** LOCAL PATCH (folder-orchestrator): this chat orchestrates a folder. */
 	orchestrator?: boolean;
 }) {
@@ -335,6 +338,9 @@ export function SessionRow({
 			type="button"
 			onClick={onOpen}
 			onContextMenu={onContextMenu}
+			onMouseEnter={onPrefetch}
+			onFocus={onPrefetch}
+			onPointerDown={onPrefetch}
 			data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 			data-session-id={chat.id}
 			className={cn(
@@ -438,6 +444,16 @@ function SessionsSidebar() {
 	}, []);
 	const pathname = usePathname();
 	const router = useRouter();
+	// LOCAL PATCH (instant-open): hovering (or pressing) a session row loads
+	// its page into the router cache, so the click itself shows it at once.
+	// Re-prefetch at most every 20 s per session.
+	const prefetchedAt = useRef(new Map<string, number>());
+	const prefetchSession = useCallback((id: string) => {
+		const now = Date.now();
+		if (now - (prefetchedAt.current.get(id) ?? 0) < 20_000) return;
+		prefetchedAt.current.set(id, now);
+		try { router.prefetch(`/chat/${id}`, { kind: "full" as never }); } catch { /* best effort */ }
+	}, [router]);
 	const { open: openSettings } = useSettingsDialog();
 
 	/* New session (owner, 2026-09-13): NO POST — the button opens the
@@ -793,6 +809,7 @@ function SessionsSidebar() {
 								router.push(`/chat/${c.id}`);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
+							onPrefetch={() => prefetchSession(c.id)}
 							orchestrator={orchestratorChats.has(c.id)}
 						/>
 					)}
