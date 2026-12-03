@@ -46,10 +46,25 @@ export interface ThreadConfig {
 	createdAt: string;
 }
 
+/** LOCAL PATCH (orchestrator-link): a note between a folder's orchestrator
+ * and one of its sessions (either direction). */
+export interface OrchestrationMessage {
+	id: string;
+	/** The orchestrated folder (the orchestrator's own folder). */
+	folderId: string;
+	from: string;
+	to: string;
+	kind: "note" | "question";
+	text: string;
+	createdAt: string;
+}
+
 export interface OrchestrationState {
 	version: 1;
 	folders: Record<string, FolderConfig>;
 	threads: Record<string, ThreadConfig>;
+	/** LOCAL PATCH (orchestrator-link): absent in older files. */
+	messages?: OrchestrationMessage[];
 }
 
 export const emptyOrchestration = (): OrchestrationState => ({ version: 1, folders: {}, threads: {} });
@@ -76,6 +91,12 @@ export function parseOrchestration(raw: unknown): OrchestrationState {
 		if (!t || typeof t !== "object" || typeof t.folderId !== "string" || typeof t.createdAt !== "string") return fail();
 		if (t.brief !== undefined && typeof t.brief !== "string") return fail();
 		if (t.from !== undefined && (!t.from || typeof t.from.chatId !== "string" || typeof t.from.toolCallId !== "string" || typeof t.from.chunk !== "number")) return fail();
+	}
+	if (r.messages !== undefined) {
+		if (!Array.isArray(r.messages)) return fail();
+		for (const m of r.messages) {
+			if (!m || typeof m !== "object" || [m.id, m.folderId, m.from, m.to, m.text, m.createdAt].some((x) => typeof x !== "string") || (m.kind !== "note" && m.kind !== "question")) return fail();
+		}
 	}
 	return r as OrchestrationState;
 }
@@ -170,6 +191,11 @@ export const UPDATE_FOLDER_SETTINGS_TOOL = "update_folder_settings";
 export const START_THREAD_TOOL = "start_thread";
 export const MANAGE_FOLDERS_TOOL = "manage_folders";
 export const MOVE_SESSION_TOOL = "move_session";
+// LOCAL PATCH (orchestrator-link)
+export const READ_SESSION_TOOL = "read_session";
+export const MESSAGE_SESSION_TOOL = "message_session";
+export const ASK_ORCHESTRATOR_TOOL = "ask_orchestrator";
+export const MESSAGE_ORCHESTRATOR_TOOL = "message_orchestrator";
 
 export interface ThreadProposal {
 	resource: string;
