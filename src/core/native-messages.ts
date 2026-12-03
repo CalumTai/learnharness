@@ -173,6 +173,24 @@ export function repeatsEarlierProse(text: string, earlier: readonly string[]): b
 	return earlier.some((e) => e.trim().startsWith(t));
 }
 
+/** LOCAL PATCH (no-repeat-after-send): true when `text`, a plain-text reply
+ * written AFTER send_to_user already delivered prose in the same turn, mostly
+ * restates it. Claude (CLI path) often sends the answer with send_to_user and
+ * then writes it again, reworded, as its final text, so the learner saw two
+ * versions. Measured on real chats: such trailing texts share ≥ 40% of their
+ * words with the delivered message; genuinely new follow-ups share far less. */
+export function restatesDelivered(text: string, delivered: readonly string[]): boolean {
+	const words = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+	const t = words(text);
+	if (text.trim().length < 40 || t.size < 5) return false;
+	return delivered.some((d) => {
+		const w = words(d);
+		let shared = 0;
+		for (const x of t) if (w.has(x)) shared++;
+		return shared / t.size >= 0.4;
+	});
+}
+
 /** Learner-facing prose, in content order. Only the explicit output tool
  * joins ordinary text here — thinking and all other tool inputs stay out.
  * Shared by coverage/extraction and Markdown; native history stays intact. */
