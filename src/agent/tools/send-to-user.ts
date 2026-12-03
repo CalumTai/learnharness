@@ -50,5 +50,5 @@ export const sendToUserTool: AgentTool<typeof sendToUserInput> = {
 		"After delivering your final message, end the turn without additional ordinary response text.",
 	parameters: sendToUserInput,
 	executionMode: "sequential",
-	execute: serverExecute(SEND_TO_USER_TOOL, sendToUserInput, () => "Message received for display."),
+	execute: serverExecute(SEND_TO_USER_TOOL, sendToUserInput, () => "Shown to the learner. Do not repeat or reword it as plain text; end your turn unless you have something new to add."),
 };

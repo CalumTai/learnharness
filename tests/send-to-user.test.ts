@@ -149,7 +149,7 @@ describe("send_to_user mechanics", () => {
 		assert.ok(!result.isError);
 		assert.ok(!result.terminate);
 		assert.ok(!JSON.stringify(result).includes(message));
-		assert.deepEqual(result.content, [{ type: "text", text: "Message received for display." }]);
+		assert.deepEqual(result.content, [{ type: "text", text: "Shown to the learner. Do not repeat or reword it as plain text; end your turn unless you have something new to add." }]);
 	});
 
 	it("only extracts the output tool's nonblank message, without modifying it", () => {
