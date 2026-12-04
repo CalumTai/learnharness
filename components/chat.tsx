@@ -1,6 +1,7 @@
 "use client";
 
-import { ThreadProposalCard } from "@/components/folder-orchestration";
+import { ThreadProposalCard, changeOrchestration, useOrchestration } from "@/components/folder-orchestration";
+import { PracticeFilesCard, PracticeMapCard } from "@/components/exam-practice-cards";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { flushSync } from "react-dom";
@@ -118,6 +119,7 @@ import { CoverageRing } from "@/components/extraction-coverage";
 import { Button } from "@/components/ui/button";
 import {
 	activeProblemOf,
+	practiceProgressOf,
 	pendingQuestionOf,
 	malformedQuestionsOf,
 	dismissedAnswer,
@@ -628,6 +630,12 @@ export function Chat({
 	const activeProblem = activeProblemOf(nativeMessages);
 	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
 	const activeProblemRef = useRef(activeProblem);
+	// LOCAL PATCH (practice-orchestrator): drill progress (n of the set).
+	const drillTarget = useOrchestration().threads[chatId]?.drill?.target;
+	const drillProgress = useMemo(() => (kind === "practice" ? practiceProgressOf(nativeMessages) : null), [kind, nativeMessages]);
+	// "More like this" / "Easier" / "Harder" on a drill's problem card.
+	const drillAsk = useMemo(() => (drillTarget ? async (kind: "more" | "easier" | "harder") => (await changeOrchestration({ action: "extend-drill", chatId, kind })).prompt ?? "" : undefined), [drillTarget !== undefined, chatId]);
+	const problemLabel = drillProgress && drillTarget ? `Problem ${Math.max(1, drillProgress.posed)} of ${Math.max(drillTarget, drillProgress.posed)}` : undefined;
 	activeProblemRef.current = activeProblem;
 
 	const localStream = status === "submitted" || status === "streaming";
@@ -1866,6 +1874,12 @@ export function Chat({
 						>
 							<DumbbellIcon className="size-3" />
 							Practice
+							{drillProgress && (drillTarget || drillProgress.done > 0) && (
+								<span data-testid="drill-progress" className="ml-1 flex items-center gap-1.5 normal-case tabular-nums">
+									{drillTarget ? `${drillProgress.done}/${drillTarget} done` : `${drillProgress.done} done`}
+									{drillTarget ? <span className="relative h-1 w-14 overflow-hidden rounded-full bg-muted"><span className="absolute inset-y-0 left-0 rounded-full bg-amber-400" style={{ width: `${Math.min(100, (drillProgress.done / drillTarget) * 100)}%` }} /></span> : null}
+								</span>
+							)}
 						</span>
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
@@ -2077,6 +2091,12 @@ export function Chat({
 																onOpen={() => setPlanOpen(true)}
 															/>
 														);
+													case "tool-make_paper":
+													case "tool-record_paper_attempt":
+														// LOCAL PATCH (practice-orchestrator): open/print the PDFs.
+														return <PracticeFilesCard key={pi} part={part} />;
+													case "tool-update_weakness_map":
+														return <PracticeMapCard key={pi} chatId={chatId} />;
 													case "tool-propose_threads":
 														// LOCAL PATCH (folder-orchestrator): the split's start buttons.
 														return <ThreadProposalCard key={pi} chatId={chatId} part={part} />;
@@ -2203,6 +2223,8 @@ export function Chat({
 					onSaveQuestionDraft={(form) => { if (pending) saveQuestionDraft(pending.key, { form }); }}
 					workingRef={workingRef}
 					practice={activeProblem}
+					problemLabel={problemLabel}
+					drillAsk={drillAsk}
 					pluginPractice={activeProblem?.pluginProblem && activeProblemOccurrence ? {
 						snapshot: activeProblem.pluginProblem, occurrence: activeProblemOccurrence, chatId, draft: pluginProblemDraft(activeProblem.pluginProblem),
 						available: pluginProblemAvailability?.problemId === activeProblem.pluginProblem.problemId && pluginProblemAvailability.status === "available",
@@ -2525,7 +2547,7 @@ export function DockOverlay({
 	initialQuestionDraft,
 	onSaveQuestionDraft,
 	workingRef,
-	practice, pluginPractice,
+	practice, pluginPractice, problemLabel, drillAsk,
 	compactionRunning,
 	onSubmitThinking,
 	requiresReveal,
@@ -2583,6 +2605,9 @@ export function DockOverlay({
 	 *  {toolCallId, input} — dock ownership exactly like a pending
 	 *  question (the composer is replaced); null in teaching sessions. */
 	practice: { toolCallId: string; input: unknown } | null;
+	/** LOCAL PATCH (practice-orchestrator): "Problem 3 of 8" for a drill. */
+	problemLabel?: string;
+	drillAsk?: (kind: "more" | "easier" | "harder") => Promise<string>;
 	pluginPractice?: Omit<PluginProblemDockProps, "expanded" | "onExpand">;
 	/** (commit, text) — the practice dock's two submit lanes. */
 	onSubmitThinking: (text: string) => void;
@@ -3196,7 +3221,9 @@ export function DockOverlay({
 								<PracticeDock
 									viewReader={practiceViewReader}
 									problemCallId={practice.toolCallId}
-									input={practice.input as { statement: string }}
+									label={problemLabel}
+									onDrillAsk={drillAsk}
+									input={practice.input as { statement: string; difficulty?: number }}
 									expanded={expanded}
 									onExpand={() => {
 										setExpanded(true);

@@ -1,3 +1,7 @@
+import { courseSideSectionsFor, drillSectionsFor, practiceSectionsFor } from "./practice.ts";
+import { extendDrill } from "./orchestration.ts";
+import { practiceHandlersFor } from "./practice-tools.ts";
+import { practiceOrchestratorTools } from "../agent/tools/practice-orchestrator.ts";
 import { askOrchestratorFromChat, linkContextFor, messageOrchestratorFromChat, messageSessionFromChat, readSessionFromChat } from "./orchestration-link.ts";
 import { manageFoldersFromChat, moveSessionFromChat, orchestrationContextFor, saveFolderSettingsFromChat, startThreadFromChat } from "./orchestration.ts";
 import type { Usage } from "@earendil-works/pi-ai";
@@ -664,6 +668,18 @@ export async function handleChatInput(
 	// notes, and the tools to read/ask/message each other.
 	const link = linkContextFor(chatId);
 	if (link.sections.length) folderLayer.instructions = [...folderLayer.instructions, ...link.sections];
+	// LOCAL PATCH (practice-orchestrator): a drill's set, difficulty and asks.
+	const drillSections = record.kind === "practice" ? drillSectionsFor(chatId, agentMessages) : [];
+	const isDrill = drillSections.length > 0;
+	if (isDrill) folderLayer.instructions = [...folderLayer.instructions, ...drillSections];
+	// LOCAL PATCH (practice-orchestrator): an Exam Practice Orchestrator's
+	// state + course link; a course orchestrator's view of its exam practice.
+	const practice = folderLayer.orchestrates !== null ? practiceSectionsFor(chatId) : { sections: [], scope: null };
+	if (practice.sections.length) folderLayer.instructions = [...folderLayer.instructions, ...practice.sections];
+	if (folderLayer.orchestrates !== null && !practice.scope) {
+		const side = courseSideSectionsFor(chatId);
+		if (side.length) folderLayer.instructions = [...folderLayer.instructions, ...side];
+	}
 	// BYOK (owner, 2026-09-22): the conversation chain was resolved by the
 	// turn gate above (chat.model override → strong slot → refused) — the
 	// engine build is pure from here; thinking levels clamp natively.
@@ -751,12 +767,14 @@ export async function handleChatInput(
 				startThread: (input: { chunk?: number; title?: string; brief?: string; folder?: string; autostart?: boolean }) => startThreadFromChat(chatId, input, kickOpeningTurn),
 				manageFolders: (input: { action: string; folder?: string; parent?: string; name?: string; position?: "top" | "bottom"; move_contents_up?: boolean }) => manageFoldersFromChat(folderLayer.orchestrates!, input),
 				moveSession: (input: { session: string; folder?: string; position?: "top" | "bottom" }) => moveSessionFromChat(folderLayer.orchestrates!, input) } : {}),
+			...(practice.scope ? { practice: { tools: practiceOrchestratorTools(practiceHandlersFor(chatId, kickOpeningTurn)) } } : {}),
 			...(link.role ? { link: {
 				role: link.role,
 				readSession: (input: { session: string; page?: number; query?: string }) => readSessionFromChat(chatId, input),
 				...(link.role === "session" ? {
 					askOrchestrator: (input: { question: string }) => askOrchestratorFromChat(chatId, input),
 					messageOrchestrator: (input: { message: string }) => messageOrchestratorFromChat(chatId, input),
+					...(isDrill ? { extendDrill: (input: { kind?: "more" | "easier" | "harder"; count?: number }) => extendDrill(chatId, { kind: input.kind ?? "more", count: input.count }).text } : {}),
 				} : { messageSession: (input: { session: string; message?: string; brief?: string }) => messageSessionFromChat(chatId, input) }),
 			} } : {}),
 		},
