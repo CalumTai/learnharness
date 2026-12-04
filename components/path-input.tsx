@@ -46,6 +46,23 @@ type Controller = {
  */
 /** The field's own box classes (the question card's layout stand-in
  *  rebuilds an empty field from them). */
+/** LOCAL PATCH (paste-attachments): a pasted file's path on disk, or (for a
+ *  screenshot or anything else without one) the path the Mac saved it to. */
+async function pastedPaths(files: File[]): Promise<string[]> {
+	const paths: string[] = [];
+	for (const file of files) {
+		const onDisk = window.lh?.getPathForFile?.(file);
+		if (onDisk) { paths.push(onDisk); continue; }
+		try {
+			const res = await fetch("/api/paste", { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) } });
+			const body = await res.json().catch(() => ({})) as { path?: string; error?: string };
+			if (res.ok && body.path) paths.push(body.path);
+			else window.alert(body.error ?? `Could not paste "${file.name}".`);
+		} catch { window.alert(`Could not paste "${file.name}".`); }
+	}
+	return paths;
+}
+
 export function pathInputClassName(singleLine: boolean): string {
 	return cn("block w-full min-w-0 outline-none data-[empty=true]:before:pointer-events-none data-[empty=true]:before:text-muted-foreground data-[empty=true]:before:content-[attr(data-placeholder)]", singleLine ? "whitespace-pre break-normal overflow-x-auto overflow-y-hidden" : "whitespace-pre-wrap break-words overflow-y-auto");
 }
@@ -232,6 +249,14 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		function paste(event: ClipboardEvent) {
 			if (event.defaultPrevented) return;
 			event.preventDefault();
+			// LOCAL PATCH (paste-attachments): ⌘V of screenshots / copied files
+			// attaches them like a drop. Files win over text: a Finder copy also
+			// carries the file's name as text.
+			const files = Array.from(event.clipboardData?.files ?? []);
+			if (files.length && callbacks.current.fileInsertion) {
+				void pastedPaths(files).then((paths) => { if (mounted && paths.length) stage(paths); });
+				return;
+			}
 			const text = event.clipboardData?.getData("text/plain") ?? "";
 			// Image/file/HTML-only clipboard contents are not text replacement.
 			if (text === "") return;
