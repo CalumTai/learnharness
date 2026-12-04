@@ -112,6 +112,8 @@ export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
 export * from "./orchestration.ts";
+export * from "./practice.ts";
+export * from "./practice-prompt.ts";
 // LOCAL PATCH (graph-groups)
 export * from "./display-groups.ts";
 // LOCAL PATCH (instant-open)

@@ -33,6 +33,15 @@ export interface FolderConfig {
 	/** Resource folders/files on disk every chat in the folder should use
 	 * (course materials, past papers). Absolute or ~/ paths. */
 	paths?: string[];
+	/** LOCAL PATCH (practice-orchestrator): "practice" = this folder's
+	 * orchestrator is a Practice Orchestrator (exam coach) for the course
+	 * above it. Absent = an ordinary (course/resource) orchestrator. */
+	role?: "practice";
+	/** LOCAL PATCH (practice-orchestrator): whether this folder is a course.
+	 * Absent = guessed from the name (a course code like "MATH 2024"). Only
+	 * folders inside a course with an orchestrator may get a Practice
+	 * Orchestrator. */
+	course?: boolean;
 	updatedAt?: string;
 }
 
@@ -43,6 +52,9 @@ export interface ThreadConfig {
 	brief?: string;
 	/** The proposal chunk it came from. */
 	from?: { chatId: string; toolCallId: string; chunk: number };
+	/** LOCAL PATCH (practice-orchestrator): an exam-practice drill: its number
+	 * in the course (D3) and how many problems make the set. */
+	drill?: { n: number; target: number; asks?: DrillAsk[] };
 	createdAt: string;
 }
 
@@ -91,6 +103,7 @@ export function parseOrchestration(raw: unknown): OrchestrationState {
 		if (!t || typeof t !== "object" || typeof t.folderId !== "string" || typeof t.createdAt !== "string") return fail();
 		if (t.brief !== undefined && typeof t.brief !== "string") return fail();
 		if (t.from !== undefined && (!t.from || typeof t.from.chatId !== "string" || typeof t.from.toolCallId !== "string" || typeof t.from.chunk !== "number")) return fail();
+		if (t.drill !== undefined && (!t.drill || typeof t.drill.n !== "number" || typeof t.drill.target !== "number")) return fail();
 	}
 	if (r.messages !== undefined) {
 		if (!Array.isArray(r.messages)) return fail();
@@ -102,9 +115,10 @@ export function parseOrchestration(raw: unknown): OrchestrationState {
 }
 
 /** Validate a folder-settings write from the client. */
-export function parseFolderConfigInput(raw: unknown): { instructions: string; tools: Partial<Record<FolderToolKey, boolean>>; paths: string[] } {
+export function parseFolderConfigInput(raw: unknown): { instructions: string; tools: Partial<Record<FolderToolKey, boolean>>; paths: string[]; course?: boolean | null } {
 	if (!raw || typeof raw !== "object") throw new Error("Invalid folder settings.");
-	const r = raw as { instructions?: unknown; tools?: unknown; paths?: unknown };
+	const r = raw as { instructions?: unknown; tools?: unknown; paths?: unknown; course?: unknown };
+	if (r.course !== undefined && r.course !== null && typeof r.course !== "boolean") throw new Error("Course must be on or off.");
 	const paths: string[] = [];
 	if (r.paths !== undefined) {
 		if (!Array.isArray(r.paths)) throw new Error("Resource folders must be a list.");
@@ -129,7 +143,7 @@ export function parseFolderConfigInput(raw: unknown): { instructions: string; to
 			tools[k as FolderToolKey] = v;
 		}
 	}
-	return { instructions, tools, paths };
+	return { instructions, tools, paths, ...(r.course !== undefined ? { course: r.course as boolean | null } : {}) };
 }
 
 /** A folder and its ancestors, OUTERMOST first (cycle-safe). */
@@ -144,6 +158,55 @@ export function folderLineage(organization: SourceOrganization, folderId: string
 		id = folder.parentId;
 	}
 	return out;
+}
+
+// ─── LOCAL PATCH (practice-orchestrator): the course guard ─────────────────
+
+/** A course code at the start of a folder name: "MATH 2024", "COMP2012H",
+ * "ELEC1100 Circuits". */
+export const COURSE_CODE = /^[A-Za-z]{2,5}\s?-?\d{3,4}[A-Za-z]?\b/;
+
+/** Is this folder a course? The learner's explicit choice wins; otherwise a
+ * course-code name says yes. */
+export function isCourseFolder(config: FolderConfig | undefined, name: string): boolean {
+	return config?.course ?? COURSE_CODE.test(name.trim());
+}
+
+/** The course a Practice Orchestrator in `folderId` would serve: the nearest
+ * STRICT ancestor (or the folder itself) that is a course AND has a live
+ * ordinary orchestrator. Null = practice is not allowed here. `alive` says
+ * whether an orchestrator chat still exists. */
+export function practiceCourseOf(state: OrchestrationState, organization: SourceOrganization, folderId: string, alive: (chatId: string) => boolean = () => true): string | null {
+	const lineage = folderLineage(organization, folderId);
+	// The folder itself never counts as its own course: practice lives in a
+	// subfolder (e.g. MATH 2024/Practice) under the course orchestrator.
+	for (let i = lineage.length - 2; i >= 0; i--) {
+		const id = lineage[i]!;
+		const config = state.folders[id];
+		const name = organization.folders.find((f) => f.id === id)?.name ?? "";
+		if (config?.role === "practice") return null;
+		if (config?.orchestratorChatId && alive(config.orchestratorChatId) && isCourseFolder(config, name)) return id;
+	}
+	return null;
+}
+
+/** Is any ancestor (or the folder itself) already run by a Practice
+ * Orchestrator? Practice folders never nest. */
+export function insidePracticeFolder(state: OrchestrationState, organization: SourceOrganization, folderId: string): boolean {
+	return folderLineage(organization, folderId).some((id) => state.folders[id]?.role === "practice");
+}
+
+/** Why a Practice Orchestrator can't be spawned in this folder, or null. */
+export function practiceSpawnBlocker(state: OrchestrationState, organization: SourceOrganization, folderId: string, alive: (chatId: string) => boolean = () => true): string | null {
+	const config = state.folders[folderId];
+	if (config?.orchestratorChatId && alive(config.orchestratorChatId)) {
+		return config.role === "practice" ? null : "This folder already has an ordinary orchestrator.";
+	}
+	if (insidePracticeFolder(state, organization, folderId)) return "This folder is already inside a practice folder.";
+	if (!practiceCourseOf(state, organization, folderId, alive)) {
+		return "A Practice Orchestrator can only be spawned in a subfolder of a course that has its own orchestrator (e.g. \"MATH 2024 / Practice\"). Spawn the course's orchestrator first, or mark the parent folder as a course in its Instructions & permissions.";
+	}
+	return null;
 }
 
 export function orchestratorFolderOf(state: OrchestrationState, chatId: string): string | null {
@@ -196,6 +259,13 @@ export const READ_SESSION_TOOL = "read_session";
 export const MESSAGE_SESSION_TOOL = "message_session";
 export const ASK_ORCHESTRATOR_TOOL = "ask_orchestrator";
 export const MESSAGE_ORCHESTRATOR_TOOL = "message_orchestrator";
+// LOCAL PATCH (practice-orchestrator)
+export const EXTEND_DRILL_TOOL = "extend_drill";
+
+/** LOCAL PATCH (practice-orchestrator): "more like this" during a drill:
+ *  `count` extra problems like problem `like`, at the same / an easier /
+ *  a harder level, posed after `after` problems. */
+export interface DrillAsk { kind: "more" | "easier" | "harder"; count: number; like: number; after: number; at: string }
 
 export interface ThreadProposal {
 	resource: string;

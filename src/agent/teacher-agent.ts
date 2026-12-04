@@ -30,6 +30,7 @@ import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE }
 import { createReadTool, readTool } from "./tools/read.ts";
 import { manageFoldersTool, moveSessionTool, proposeThreadsTool, startThreadTool, updateFolderSettingsTool } from "./tools/propose-threads.ts";
 import { ORCHESTRATOR_PROMPT } from "../core/orchestration.ts";
+import { PRACTICE_BANK_PROMPT, PRACTICE_ORCHESTRATOR_PROMPT } from "../core/practice-prompt.ts";
 import { orchestrationLinkTools, type LinkCallbacks } from "./tools/orchestration-link.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
@@ -170,7 +171,10 @@ export interface AgentBuildOptions {
 	 * instructions + thread brief (appended to the system prompt), and
 	 * whether this chat is a folder orchestrator (prober kind only: its own
 	 * base prompt, no probing/quiz tools, plus propose_threads). */
-	folderLayer?: { instructions: readonly string[]; orchestrator: boolean; saveFolderSettings?: Parameters<typeof updateFolderSettingsTool>[0]; startThread?: Parameters<typeof startThreadTool>[0]; manageFolders?: Parameters<typeof manageFoldersTool>[0]; moveSession?: Parameters<typeof moveSessionTool>[0]; link?: LinkCallbacks };
+	folderLayer?: { instructions: readonly string[]; orchestrator: boolean; saveFolderSettings?: Parameters<typeof updateFolderSettingsTool>[0]; startThread?: Parameters<typeof startThreadTool>[0]; manageFolders?: Parameters<typeof manageFoldersTool>[0]; moveSession?: Parameters<typeof moveSessionTool>[0]; link?: LinkCallbacks;
+		/** LOCAL PATCH (practice-orchestrator): an Exam Practice Orchestrator gets
+		 * its own base prompt and these extra (server-built) tools. */
+		practice?: { tools: AgentTool<any>[] } };
 }
 
 /**
@@ -336,7 +340,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
 	const orchestrator = kind === "prober" && opts.folderLayer?.orchestrator === true && opts.tools === undefined;
 	const composedPrompt = orchestrator
-		? [ORCHESTRATOR_PROMPT, ...effectivePromptSegments("prober", opts.promptSwitches ?? {}).filter((s) => s.shared && !s.path.endsWith("20-question-tools.md"))
+		? [...(opts.folderLayer?.practice ? [PRACTICE_ORCHESTRATOR_PROMPT, PRACTICE_BANK_PROMPT] : [ORCHESTRATOR_PROMPT]), ...effectivePromptSegments("prober", opts.promptSwitches ?? {}).filter((s) => s.shared && !s.path.endsWith("20-question-tools.md"))
 			.map((s) => (s.enabled ? s.overrideText! : s.sourceText).trim()).filter(Boolean)].join("\n\n---\n\n")
 		: opts.promptSwitches
 		? composeInstructions(kind, opts.promptSwitches)
@@ -347,7 +351,8 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			...(opts.folderLayer?.saveFolderSettings ? [updateFolderSettingsTool(opts.folderLayer.saveFolderSettings) as AgentTool<any>] : []),
 			...(opts.folderLayer?.startThread ? [startThreadTool(opts.folderLayer.startThread) as AgentTool<any>] : []),
 			...(opts.folderLayer?.manageFolders ? [manageFoldersTool(opts.folderLayer.manageFolders) as AgentTool<any>] : []),
-			...(opts.folderLayer?.moveSession ? [moveSessionTool(opts.folderLayer.moveSession) as AgentTool<any>] : [])];
+			...(opts.folderLayer?.moveSession ? [moveSessionTool(opts.folderLayer.moveSession) as AgentTool<any>] : []),
+			...(opts.folderLayer?.practice?.tools ?? [])];
 	}
 	// LOCAL PATCH (orchestrator-link): orchestrator <-> session tools, for
 	// every kind in an orchestrated folder (explicit registries untouched).
