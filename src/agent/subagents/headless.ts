@@ -363,6 +363,58 @@ export async function loadIsolatedPage(page: IsolatedPage, html: string): Promis
 	}
 }
 
+// ─── LOCAL PATCH (practice-orchestrator): HTML → PDF ─────────────────────────
+
+/** Print an HTML document to a vector PDF. PRIMARY: the app's own
+ * browser-service helper prints it (webContents.printToPDF over the parent
+ * IPC channel; JS off). FALLBACK: system Chrome via puppeteer, same
+ * isolated page as demos. Images must be data: URLs. */
+export async function htmlToPdf(html: string): Promise<Buffer> {
+	const viaHelper = async (): Promise<Buffer | null> => {
+		const helper = await connectBrowserService().catch(() => null);
+		if (!helper) return null;
+		await helper.browser.disconnect().catch(() => {});
+		const proc = helper.proc;
+		if (!proc.connected || typeof proc.send !== "function") return null;
+		const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+		return await new Promise<Buffer | null>((resolve) => {
+			const done = (value: Buffer | null) => { clearTimeout(timer); proc.off("message", onMessage); resolve(value); };
+			const onMessage = (msg: unknown) => {
+				const m = msg as { type?: string; id?: string; path?: string; error?: string };
+				if (m?.type !== "lh-print-pdf-done" || m.id !== id) return;
+				if (m.error || !m.path) { console.error("[htmlToPdf] helper failed:", m.error); return done(null); }
+				try {
+					const buf = fs.readFileSync(m.path);
+					fs.rmSync(path.dirname(m.path), { recursive: true, force: true });
+					done(buf);
+				} catch { done(null); }
+			};
+			// An older helper (no print handler) never answers: fall back.
+			const timer = setTimeout(() => done(null), 25_000);
+			proc.on("message", onMessage);
+			proc.send({ type: "lh-print-pdf", id, html }, (err) => { if (err) done(null); });
+		});
+	};
+	const chained = helperPageChain.then(viaHelper, viaHelper);
+	helperPageChain = chained.catch(() => {});
+	const printed = await chained.catch(() => null);
+	if (printed) return printed;
+	const executablePath = resolveChromeExecutablePath();
+	if (!executablePath) throw new Error("Could not print the PDF: the app's browser helper is unavailable and no system Chrome was found.");
+	const puppeteer = (await import("puppeteer-core")).default;
+	const browser = await puppeteer.launch({ headless: true, executablePath, args: ["--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage"] });
+	try {
+		const page = await browser.newPage();
+		await page.setJavaScriptEnabled(false);
+		const cleanup = await loadIsolatedPage(page, html);
+		try {
+			return Buffer.from(await page.pdf({ preferCSSPageSize: true, printBackground: true, format: "A4", timeout: 60_000 }));
+		} finally { await cleanup().catch(() => {}); }
+	} finally {
+		await browser.close().catch(() => {});
+	}
+}
+
 // ─── Demo execution ──────────────────────────────────────────────────────────
 
 async function runDemo(html: string, opts: RunDemoOptions = {}): Promise<DemoRunResult> {

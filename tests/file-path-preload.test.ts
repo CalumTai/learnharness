@@ -79,7 +79,7 @@ describe("path-only preload bridge", () => {
 		const f = fixture(() => "");
 		assert.deepEqual(Object.keys(f.bridge).sort(), [
 			"chatgpt", "checkForUpdates", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom",
-			"installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "openPluginWindow", "phone", "platform", "setAppearance", "split", "subscriptions", "takeStartupMessage", "wispr",
+			"installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "openPluginWindow", "phone", "platform", "practiceFile", "setAppearance", "split", "subscriptions", "takeStartupMessage", "wispr",
 		]);
 		assert.equal(f.bridge.platform, "darwin");
 		for (const name of ["webUtils", "ipcRenderer", "electron", "fs", "require", "readFile", "writeFile", "uploadFile", "openPath"]) {

@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { ASK_ORCHESTRATOR_TOOL, MESSAGE_ORCHESTRATOR_TOOL, MESSAGE_SESSION_TOOL, READ_SESSION_TOOL } from "../../core/orchestration.ts";
+import { ASK_ORCHESTRATOR_TOOL, EXTEND_DRILL_TOOL, MESSAGE_ORCHESTRATOR_TOOL, MESSAGE_SESSION_TOOL, READ_SESSION_TOOL } from "../../core/orchestration.ts";
 
 /** LOCAL PATCH (orchestrator-link): tools that let a folder's orchestrator
  * and its sessions read each other and exchange notes. The server closes
@@ -13,6 +13,8 @@ export interface LinkCallbacks {
 	askOrchestrator?: (input: { question: string }) => string;
 	messageOrchestrator?: (input: { message: string }) => string;
 	messageSession?: (input: { session: string; message?: string; brief?: string }) => string;
+	/** LOCAL PATCH (practice-orchestrator): drill sessions only. */
+	extendDrill?: (input: { kind?: "more" | "easier" | "harder"; count?: number }) => string;
 }
 
 function wrap<T>(run: (input: T) => string) {
@@ -42,6 +44,11 @@ const messageSessionSchema = Type.Object({
 	brief: Type.Optional(Type.String({ description: "The session's COMPLETE new brief (replaces the old one). Omit to keep it. Empty string clears it." })),
 });
 
+const extendDrillSchema = Type.Object({
+	kind: Type.Optional(Type.Union([Type.Literal("more"), Type.Literal("easier"), Type.Literal("harder")], { description: "more = same difficulty; easier / harder = one step down / up. Default more." })),
+	count: Type.Optional(Type.Integer({ minimum: 1, maximum: 6, description: "How many problems to add (default 3)." })),
+});
+
 export function orchestrationLinkTools(cb: LinkCallbacks): AgentTool<any>[] {
 	const tools: AgentTool<any>[] = [{
 		name: READ_SESSION_TOOL,
@@ -63,6 +70,15 @@ export function orchestrationLinkTools(cb: LinkCallbacks): AgentTool<any>[] {
 			description: "Send a short note to this folder's orchestrator, which plans the sessions: e.g. the learner wants a topic added to a later session, this session covered something beyond its brief, or the learner is struggling with a prerequisite another session should revisit.",
 			parameters: noteSchema,
 			execute: serverExecute(MESSAGE_ORCHESTRATOR_TOOL, noteSchema, wrap(cb.messageOrchestrator)),
+		});
+	}
+	if (cb.extendDrill) {
+		tools.push({
+			name: EXTEND_DRILL_TOOL,
+			label: EXTEND_DRILL_TOOL,
+			description: "Add problems to this drill when the learner asks for more of the current kind of problem (\"more like this\", \"harder ones\", \"keep going\"). Raises the set total the learner sees; the new problems are like the current one and come next.",
+			parameters: extendDrillSchema,
+			execute: serverExecute(EXTEND_DRILL_TOOL, extendDrillSchema, wrap(cb.extendDrill)),
 		});
 	}
 	if (cb.role === "orchestrator" && cb.messageSession) {

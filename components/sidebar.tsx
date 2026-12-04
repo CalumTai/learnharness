@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, GraduationCapIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -17,12 +17,12 @@ import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { buildSessionTree, flattenSessionTree, folderDeletionScope, placementOf, type FolderDeletionScope, type SessionTreeNode } from "@/src/core";
+import { buildSessionTree, flattenSessionTree, folderDeletionScope, placementOf, practiceSpawnBlocker, type FolderDeletionScope, type SessionTreeNode } from "@/src/core";
 import { useSourceDirectory } from "@/components/source-directory";
 import { NewFolderRow, SidebarFolderRow, SidebarFolderRule, SIDEBAR_COMPACT_ROW, SidebarDropEdge, sidebarNameFont, sidebarRail, sidebarRowBox, useOpenFolders, useSidebarDrop } from "@/components/sidebar-folders";
 import { useAppearance } from "@/components/settings/appearance";
 import { SourceDragRow } from "@/components/source-folder-tree";
-import { changeOrchestration, FolderSettingsDialog, ORCHESTRATOR_ACCENT, OrchestratorIcon, ThreadBriefDialog, useOrchestration } from "@/components/folder-orchestration";
+import { changeOrchestration, FolderSettingsDialog, ORCHESTRATOR_ACCENT, OrchestratorIcon, PRACTICE_ACCENT, PracticeOrchestratorIcon, ThreadBriefDialog, useOrchestration } from "@/components/folder-orchestration";
 import { OverlayScrollArea } from "@/components/overlay-scroll";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import type { ChatListItem } from "@/src/core";
@@ -304,7 +304,13 @@ export function timeAgo(iso: string, now = new Date()): string {
  *  typography round 5): it informed no decision — clutter. messageCount
  *  still rides the API payload, so this is a one-line flip back if it's
  *  ever wanted. */
-function sessionMeta(chat: ChatListItem): string {
+function sessionMeta(chat: ChatListItem, drillTarget?: number): string {
+	// LOCAL PATCH (practice-orchestrator): a drill shows how far it has got.
+	const p = chat.practiceProgress;
+	const progress = p && (drillTarget || p.done > 0) ? (drillTarget ? `${p.done}/${drillTarget}${p.done >= drillTarget ? " ✓" : ""} · ` : `${p.done} done · `) : "";
+	return progress + sessionMetaBase(chat);
+}
+function sessionMetaBase(chat: ChatListItem): string {
 	if (chat.compacting) return `Compacting context · ${timeAgo(chat.updatedAt)}`;
 	if (chat.pendingQuestion) return `Waiting for input · ${timeAgo(chat.updatedAt)}`;
 	if ((chat.kind ?? "teach") === "practice" && chat.pendingProblem) {
@@ -329,6 +335,7 @@ export function SessionRow({
 	depth = 0,
 	compact = false,
 	orchestrator = false,
+	drillTarget,
 }: {
 	chat: ChatListItem;
 	compact?: boolean;
@@ -343,8 +350,10 @@ export function SessionRow({
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 	/** LOCAL PATCH (instant-open): warm the session's page before the click. */
 	onPrefetch?: () => void;
-	/** LOCAL PATCH (folder-orchestrator): this chat orchestrates a folder. */
-	orchestrator?: boolean;
+	/** LOCAL PATCH (practice-orchestrator): the drill's set size, for "3/8". */
+	drillTarget?: number;
+	/** LOCAL PATCH (folder-orchestrator): this chat orchestrates a folder ("practice": an Exam Practice Orchestrator). */
+	orchestrator?: boolean | "practice";
 }) {
 	return (
 		<button
@@ -366,13 +375,14 @@ export function SessionRow({
 		>
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
-				<span className={cn("block truncate", sidebarNameFont(compact), orchestrator && ORCHESTRATOR_ACCENT)}>{chat.title}</span>
-				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+				<span className={cn("block truncate", sidebarNameFont(compact), orchestrator && (orchestrator === "practice" ? PRACTICE_ACCENT : ORCHESTRATOR_ACCENT))}>{chat.title}</span>
+				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat, drillTarget)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
 			    was left of the name; right-aligned keeps the titles flush with
 			    the teaching rows and reads cleaner. */}
-			{orchestrator && <OrchestratorIcon className={cn("size-3.5 shrink-0", ORCHESTRATOR_ACCENT)} aria-label="Folder orchestrator" />}
+			{orchestrator === "practice" ? <PracticeOrchestratorIcon className={cn("size-3.5 shrink-0", PRACTICE_ACCENT)} aria-label="Exam Practice Orchestrator" />
+				: orchestrator && <OrchestratorIcon className={cn("size-3.5 shrink-0", ORCHESTRATOR_ACCENT)} aria-label="Folder orchestrator" />}
 			{(chat.kind ?? "teach") === "practice" && (
 				<DumbbellIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-label="Practice session" />
 			)}
@@ -487,6 +497,7 @@ function SessionsSidebarBody() {
 	const { directory, failure: folderFailure, clearFailure: clearFolderFailure, reportFailure: reportFolderFailure, change: changeFolders } = useSourceDirectory(open);
 	const organization = directory?.organization;
 	const orchestration = useOrchestration();
+	const practiceChats = useMemo(() => new Set(Object.values(orchestration.folders).flatMap((f) => f.orchestratorChatId && f.role === "practice" ? [f.orchestratorChatId] : [])), [orchestration]);
 	const orchestratorChats = useMemo(() => new Set(Object.values(orchestration.folders).flatMap((f) => f.orchestratorChatId ? [f.orchestratorChatId] : [])), [orchestration]);
 	const [folderSettingsId, setFolderSettingsId] = useState<string | null>(null);
 	const [briefChat, setBriefChat] = useState<ChatListItem | null>(null);
@@ -823,7 +834,8 @@ function SessionsSidebarBody() {
 							}}
 							onContextMenu={(e) => openContext(e, c)}
 							onPrefetch={() => prefetchSession(c.id)}
-							orchestrator={orchestratorChats.has(c.id)}
+							orchestrator={practiceChats.has(c.id) ? "practice" : orchestratorChats.has(c.id)}
+							drillTarget={orchestration.threads[c.id]?.drill?.target}
 						/>
 					)}
 				</SourceDragRow>
@@ -845,7 +857,7 @@ function SessionsSidebarBody() {
 				)}
 				{folderDrop.edge?.id === folder.id && <SidebarDropEdge pos={folderDrop.edge.pos} />}
 				<SidebarFolderRow
-					orchestrated={Boolean(orchestration.folders[folder.id]?.orchestratorChatId && chats?.some((x) => x.id === orchestration.folders[folder.id]!.orchestratorChatId))}
+					orchestrated={orchestration.folders[folder.id]?.orchestratorChatId && chats?.some((x) => x.id === orchestration.folders[folder.id]!.orchestratorChatId) ? (orchestration.folders[folder.id]!.role === "practice" ? "practice" : true) : false}
 					folder={folder}
 					depth={depth}
 					open={folderOpen}
@@ -1227,7 +1239,34 @@ function SessionsSidebarBody() {
 									className={cn("flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-accent", ORCHESTRATOR_ACCENT)}
 								>
 									<OrchestratorIcon aria-hidden="true" className="size-3.5" />
-									{live ? "Open orchestrator" : "Spawn orchestrator"}
+									{live ? (orchestration.folders[ctxFolderId]?.role === "practice" ? "Open exam practice" : "Open orchestrator") : "Spawn orchestrator"}
+								</button>
+							);
+						})()}
+						{(() => {
+							// LOCAL PATCH (practice-orchestrator): offered only inside a
+							// course that has its own orchestrator, and only while this
+							// folder has no orchestrator of its own.
+							const own = orchestration.folders[ctxFolderId]?.orchestratorChatId;
+							if (!organization || (own && chats?.some((x) => x.id === own))) return null;
+							const isAlive = (id: string) => Boolean(chats?.some((x) => x.id === id));
+							if (practiceSpawnBlocker(orchestration, organization, ctxFolderId, isAlive)) return null;
+							return (
+								<button
+									type="button"
+									data-testid="folder-ctx-practice-orchestrator"
+									title="An exam coach for this course: weakness map, daily plan, targeted drills and timed papers."
+									onClick={() => {
+										const id = ctxFolderId;
+										setCtxFolderId(null);
+										void changeOrchestration({ action: "spawn-practice-orchestrator", folderId: id })
+											.then((r) => { setFolderOpen(id, true); if (r.chatId) router.push(`/chat/${r.chatId}`); })
+											.catch((error: Error) => reportFolderFailure(error.message));
+									}}
+									className={cn("flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-accent", ORCHESTRATOR_ACCENT)}
+								>
+									<GraduationCapIcon aria-hidden="true" className="size-3.5" />
+									Spawn exam practice orchestrator
 								</button>
 							);
 						})()}

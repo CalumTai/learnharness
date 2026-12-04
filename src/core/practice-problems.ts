@@ -19,6 +19,8 @@ export const practiceProblemInputSchema = Type.Object({
 				"Names are normalized to ids at the seam; an unknown proposition is rejected.",
 		}),
 	),
+	// LOCAL PATCH (practice-orchestrator): shown on the card as ●○○ / ●●○ / ●●●.
+	difficulty: Type.Optional(Type.Integer({ minimum: 1, maximum: 3, description: "1 easier, 2 standard exam level, 3 harder. Shown to the learner as dots." })),
 	modelSolution: Type.String({
 		description: "REQUIRED — the full solution, moves in order, committed BEFORE the learner sees the problem. This IS the reveal — conclude shows it verbatim; never re-author it.",
 	}),

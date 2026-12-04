@@ -308,6 +308,8 @@ export interface ChatSummary {
 	pendingQuestion: boolean;
 	/** A practice problem is posed but not concluded. False on teaching sessions. */
 	pendingProblem: boolean;
+	/** LOCAL PATCH (practice-orchestrator): practice sessions only: problems posed / concluded. */
+	practiceProgress?: { posed: number; done: number };
 	/** Saved per-session model/thinking choices included in the list payload. */
 	settings?: ChatSettings;
 }
