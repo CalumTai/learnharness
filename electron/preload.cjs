@@ -92,6 +92,8 @@ contextBridge.exposeInMainWorld("lh", {
 		engines: () => ipcRenderer.invoke("lh:wispr", "engines"),
 		use: (name) => ipcRenderer.invoke("lh:wispr", name === "Handy" ? "use-handy" : "use-wispr"),
 	},
+	// LOCAL PATCH (practice-orchestrator): open/reveal a generated PDF.
+	practiceFile: (req) => ipcRenderer.invoke("lh:practice-file", { folder: req?.folder, paper: req?.paper, name: req?.name, reveal: Boolean(req?.reveal) }),
 	// LOCAL PATCH (phone-mode): fixed ops only.
 	phone: {
 		status: () => ipcRenderer.invoke("lh:phone", "status"),

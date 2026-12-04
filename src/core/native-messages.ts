@@ -568,6 +568,23 @@ export function activeProblemOf(
 	return active ? { toolCallId: active.occurrence.toolCallId, input: active.input, ...(active.pluginProblem ? { pluginProblem: active.pluginProblem } : {}) } : null;
 }
 
+/** LOCAL PATCH (practice-orchestrator): how far a practice session has got:
+ *  problems posed and problems concluded (clean calls only, as above). */
+export function practiceProgressOf(messages: readonly LhMessage[]): { posed: number; done: number } {
+	const clean = cleanToolCallIds(messages);
+	let posed = 0, done = 0;
+	for (const m of messages) {
+		if ((m as { role?: string }).role !== "assistant") continue;
+		const assistant = m as AssistantMessage & { id: string };
+		assistant.content.forEach((block, bi) => {
+			if (block.type !== "toolCall" || !clean.has(block.id)) return;
+			if (block.name === PRACTICE_CONCLUDE_TOOL) { done++; return; }
+			if (practiceProblemForCall(messages, { messageId: assistant.id, contentIndex: bi, toolCallId: block.id, toolName: block.name })) posed++;
+		});
+	}
+	return { posed, done };
+}
+
 /** Exact source of the same clean activation selected by activeProblemOf. */
 export function activeProblemOccurrenceOf(messages: readonly LhMessage[]): PluginSubmissionOccurrence | null {
 	return activeProblemCallOf(messages)?.occurrence ?? null;

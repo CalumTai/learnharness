@@ -5,10 +5,12 @@ import { readSettings } from "../store/settings.ts";
 import { orchestrationStore } from "../store/orchestration.ts";
 import { titleFromPrompt } from "../core/index.ts";
 import {
-	emptyOrchestration, layeredContext, parseFolderConfigInput, parseThreadProposal, threadForChunk,
+	emptyOrchestration, layeredContext, practiceCourseOf, practiceSpawnBlocker, parseFolderConfigInput, parseThreadProposal, threadForChunk,
 	PROPOSE_THREADS_TOOL, type LayeredContext, type OrchestrationState,
 } from "../core/orchestration.ts";
 import { orderKey, placementOf } from "../core/source-organization.ts";
+import { practiceProgressOf } from "../core/native-messages.ts";
+import type { DrillAsk } from "../core/orchestration.ts";
 
 /** LOCAL PATCH (folder-orchestrator): server side of folder orchestration. */
 export class OrchestrationInputError extends Error {}
@@ -37,8 +39,31 @@ export function readOrchestration(): OrchestrationState {
 	try { return orchestrationStore.read(); } catch { return emptyOrchestration(); }
 }
 
-function newChat(title: string): string {
-	const chat = stores.chatStore.createChat(titleFromPrompt(title));
+/** LOCAL PATCH (practice-orchestrator): add problems to a running drill
+ *  ("More like this" / "Easier" / "Harder"). They are like the current
+ *  (or last) problem and come next; the set total grows by `count`. */
+export function extendDrill(chatId: string, input: { kind: DrillAsk["kind"]; count?: number }): { text: string; target: number } {
+	const state = orchestrationStore.read();
+	const thread = state.threads[chatId];
+	if (!thread?.drill) throw new OrchestrationInputError("This session is not an exam-practice drill.");
+	const chat = stores.chatStore.getChat(chatId);
+	if (!chat) throw new OrchestrationInputError("Session not found.");
+	const progress = practiceProgressOf(chat.messages);
+	const count = Math.max(1, Math.min(6, Math.round(input.count ?? 3)));
+	const like = Math.max(1, progress.posed);
+	// Counted from where the set is now: a finished set grows from what was done.
+	const base = Math.max(thread.drill.target, progress.posed);
+	const target = Math.min(60, base + count);
+	const after = Math.max(progress.posed, ...(thread.drill.asks ?? []).map((a) => a.after + a.count));
+	const ask: DrillAsk = { kind: input.kind, count: target - base, like, after, at: now() };
+	thread.drill = { ...thread.drill, target, asks: [...(thread.drill.asks ?? []), ask].slice(-8) };
+	orchestrationStore.write(state);
+	const level = input.kind === "more" ? "at the same level" : input.kind === "easier" ? "a step easier" : "a step harder";
+	return { target, text: `Added ${ask.count} problems like problem ${like}, ${level}. The set is now ${target} problems (${progress.done}/${target} done). They come next, after the current problem.` };
+}
+
+export function newChat(title: string, kind?: "practice"): string {
+	const chat = stores.chatStore.createChat(titleFromPrompt(title), kind);
 	// Same birth stamp as POST /api/chats: the strong slot's model.
 	const strong = readSettings()?.models?.strong;
 	if (strong?.model) stores.chatStore.saveSettings(chat.id, { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel });
@@ -46,7 +71,7 @@ function newChat(title: string): string {
 }
 
 /** Place a chat in a folder, first in the folder's manual order when asked. */
-function place(chatId: string, folderId: string, first: boolean) {
+export function place(chatId: string, folderId: string, first: boolean) {
 	const organization = stores.sourceOrganizationStore.read();
 	const existing = organization.order?.[orderKey(folderId)] ?? [];
 	if (first) sourceDirectory.change({ action: "arrange", kind: "source", id: chatId, parentId: folderId, order: [chatId, ...existing.filter((x) => x !== chatId)] });
@@ -74,10 +99,36 @@ export function changeOrchestration(raw: unknown): { state: OrchestrationState; 
 		orchestrationStore.write(state);
 		return { state, chatId };
 	}
+	// LOCAL PATCH (practice-orchestrator): an Exam Practice Orchestrator,
+	// only inside a course that has its own orchestrator.
+	if (r.action === "spawn-practice-orchestrator") {
+		const folder = requireFolder(r.folderId);
+		const alive = (id: string) => Boolean(stores.chatStore.getChat(id));
+		const current = state.folders[folder.id];
+		if (current?.orchestratorChatId && alive(current.orchestratorChatId)) {
+			if (current.role === "practice") return { state, chatId: current.orchestratorChatId };
+			throw new OrchestrationInputError("This folder already has an ordinary orchestrator.");
+		}
+		const blocker = practiceSpawnBlocker(state, stores.sourceOrganizationStore.read(), folder.id, alive);
+		if (blocker) throw new OrchestrationInputError(blocker);
+		const organization = stores.sourceOrganizationStore.read();
+		const courseId = practiceCourseOf(state, organization, folder.id, alive);
+		const courseName = organization.folders.find((f) => f.id === courseId)?.name ?? folder.name;
+		const chatId = newChat(`${courseName} · Exam Practice`);
+		place(chatId, folder.id, true);
+		state.folders[folder.id] = { ...state.folders[folder.id], orchestratorChatId: chatId, role: "practice", updatedAt: now() };
+		orchestrationStore.write(state);
+		return { state, chatId };
+	}
+	if (r.action === "extend-drill") {
+		const kind = r.kind === "easier" || r.kind === "harder" ? r.kind : "more";
+		const result = extendDrill(String(r.chatId ?? ""), { kind, count: typeof r.count === "number" ? r.count : undefined });
+		return { state: orchestrationStore.read(), prompt: result.text };
+	}
 	if (r.action === "remove-orchestrator") {
 		const folder = requireFolder(r.folderId);
 		const config = state.folders[folder.id];
-		if (config) { delete config.orchestratorChatId; config.updatedAt = now(); orchestrationStore.write(state); }
+		if (config) { delete config.orchestratorChatId; delete config.role; config.updatedAt = now(); orchestrationStore.write(state); }
 		return { state };
 	}
 	if (r.action === "set-folder") {
@@ -88,6 +139,8 @@ export function changeOrchestration(raw: unknown): { state: OrchestrationState; 
 		if (input.instructions) config.instructions = input.instructions; else delete config.instructions;
 		if (Object.keys(input.tools).length) config.tools = input.tools; else delete config.tools;
 		if (input.paths.length) config.paths = input.paths; else delete config.paths;
+		// LOCAL PATCH (practice-orchestrator): null = back to the name guess.
+		if (input.course === null) delete config.course; else if (input.course !== undefined) config.course = input.course;
 		state.folders[folder.id] = config;
 		orchestrationStore.write(state);
 		return { state };
@@ -206,7 +259,7 @@ export function startThreadFromChat(orchestratorChatId: string, input: { chunk?:
 
 /** A folder reference from the model: an id, a name, or a path of names
  * relative to the orchestrator's folder ("MOT", "Papers/MOT", "." = root). */
-function resolveFolderRef(rootId: string, ref: string | undefined): string {
+export function resolveFolderRef(rootId: string, ref: string | undefined): string {
 	const organization = stores.sourceOrganizationStore.read();
 	const within = new Set(folderSubtree(rootId));
 	const raw = (ref ?? "").trim();
@@ -236,7 +289,7 @@ function resolveFolderRef(rootId: string, ref: string | undefined): string {
 }
 
 /** The orchestrator's folder and every folder under it (cycle-safe). */
-function folderSubtree(rootId: string): string[] {
+export function folderSubtree(rootId: string): string[] {
 	const organization = stores.sourceOrganizationStore.read();
 	const out: string[] = [];
 	const walk = (id: string) => {
@@ -248,7 +301,7 @@ function folderSubtree(rootId: string): string[] {
 	return out;
 }
 
-function folderPath(rootId: string, folderId: string): string {
+export function folderPath(rootId: string, folderId: string): string {
 	const organization = stores.sourceOrganizationStore.read();
 	const names: string[] = [];
 	const seen = new Set<string>();

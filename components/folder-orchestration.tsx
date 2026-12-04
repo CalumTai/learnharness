@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronRightIcon, PlayIcon, WorkflowIcon } from "lucide-react";
+import { ChevronRightIcon, GraduationCapIcon, PlayIcon, WorkflowIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import {
-	emptyOrchestration, FOLDER_TOOL_KEYS, FOLDER_TOOL_LABELS, parseThreadProposal, threadForChunk,
+	emptyOrchestration, FOLDER_TOOL_KEYS, isCourseFolder, FOLDER_TOOL_LABELS, parseThreadProposal, threadForChunk,
 	type FolderConfig, type FolderToolKey, type OrchestrationState,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -21,6 +21,9 @@ import { cn } from "@/lib/utils";
 /** The orchestrator accent: icon + text colour. */
 export const ORCHESTRATOR_ACCENT = "text-violet-400";
 export const OrchestratorIcon = WorkflowIcon;
+/** LOCAL PATCH (practice-orchestrator): Exam Practice Orchestrators look different. */
+export const PRACTICE_ACCENT = "text-amber-400";
+export const PracticeOrchestratorIcon = GraduationCapIcon;
 
 type ChangeResult = { state: OrchestrationState; chatId?: string; prompt?: string };
 
@@ -91,6 +94,8 @@ export function FolderSettingsDialog({ folder, config, onClose }: {
 		return [k, v === undefined ? "inherit" : v ? "on" : "off"];
 	})) as Record<FolderToolKey, TriState>);
 	const [paths, setPaths] = useState((config?.paths ?? []).join("\n"));
+	// LOCAL PATCH (practice-orchestrator): is this folder a course?
+	const [course, setCourse] = useState<TriState>(config?.course === undefined ? "inherit" : config.course ? "on" : "off");
 	const [busy, setBusy] = useState(false);
 	const [failure, setFailure] = useState("");
 	const save = async () => {
@@ -98,7 +103,7 @@ export function FolderSettingsDialog({ folder, config, onClose }: {
 		try {
 			const out: Partial<Record<FolderToolKey, boolean>> = {};
 			for (const k of FOLDER_TOOL_KEYS) if (tools[k] !== "inherit") out[k] = tools[k] === "on";
-			await changeOrchestration({ action: "set-folder", folderId: folder.id, instructions, tools: out, paths: paths.split("\n") });
+			await changeOrchestration({ action: "set-folder", folderId: folder.id, instructions, tools: out, paths: paths.split("\n"), course: course === "inherit" ? null : course === "on" });
 			onClose();
 		} catch (error) { setFailure((error as Error).message); setBusy(false); }
 	};
@@ -133,6 +138,19 @@ export function FolderSettingsDialog({ folder, config, onClose }: {
 				))}
 			</div>
 			<p className="mt-2 text-xs text-muted-foreground">Default follows the parent folder, or Settings → Agent at the top level.</p>
+			<div className="mt-4 flex items-center justify-between gap-3 text-sm">
+				<span className="text-foreground">Academic course with an exam</span>
+				<div className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5" data-testid="folder-course">
+					{(["inherit", "on", "off"] as const).map((v) => (
+						<button key={v} type="button" disabled={busy} onClick={() => setCourse(v)}
+							className={cn("rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors",
+								course === v ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground")}>
+							{v === "inherit" ? "Auto" : v === "on" ? "Yes" : "No"}
+						</button>
+					))}
+				</div>
+			</div>
+			<p className="mt-1 text-xs text-muted-foreground">Subfolders of a course with an orchestrator can get an Exam Practice Orchestrator. Auto: {isCourseFolder(undefined, folder.name) ? "yes, the name looks like a course code" : "no, the name doesn't look like a course code"}.</p>
 			{failure && <div role="alert" className="mt-3 text-xs text-destructive">{failure}</div>}
 			<DialogButtons busy={busy} onClose={onClose} onSave={() => void save()} />
 		</DialogFrame>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type DragEvent, type HTMLAttributes, type MouseEvent as ReactMouseEvent } from "react";
-import { ChevronRightIcon, FolderIcon, FolderOpenIcon, WorkflowIcon } from "lucide-react";
+import { ChevronRightIcon, FolderIcon, FolderOpenIcon, GraduationCapIcon, WorkflowIcon } from "lucide-react";
 import { canMoveFolder, orderKey, type OrganizationAction, type SourceFolder, type SourceOrganization } from "@/src/core";
 import { EditableSourceName, SOURCE_DRAG_TYPE, SourceDragRow } from "@/components/source-folder-tree";
 import { cn } from "@/lib/utils";
@@ -162,7 +162,7 @@ export function useSidebarDrop(organization: SourceOrganization | undefined, cha
 
 export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, onToggle, onContextMenu, onRename, onRenameDone, draggable, compact = false, dropProps, orchestrated = false }: {
 	/** LOCAL PATCH (folder-orchestrator): the folder has an orchestrator. */
-	orchestrated?: boolean;
+	orchestrated?: boolean | "practice";
 	folder: SourceFolder; depth: number; open: boolean; dropActive: boolean; renaming: boolean; draggable: boolean; compact?: boolean;
 	dropProps?: Partial<Pick<HTMLAttributes<HTMLDivElement>, "onDragOver" | "onDragLeave" | "onDrop">>;
 	onToggle: () => void;
@@ -170,8 +170,8 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 	onRename: (name: string) => Promise<unknown>;
 	onRenameDone: () => void;
 }) {
-	const Icon = orchestrated ? WorkflowIcon : open ? FolderOpenIcon : FolderIcon;
-	const iconTone = orchestrated ? "text-violet-400" : "text-muted-foreground";
+	const Icon = orchestrated === "practice" ? GraduationCapIcon : orchestrated ? WorkflowIcon : open ? FolderOpenIcon : FolderIcon;
+	const iconTone = orchestrated === "practice" ? "text-amber-400" : orchestrated ? "text-violet-400" : "text-muted-foreground";
 	return (
 		<SourceDragRow kind="folder" id={folder.id} name={folder.name} enabled={draggable && !renaming}
 			data-testid={`sidebar-folder-row-${folder.id}`} data-drop-active={dropActive} {...dropProps}

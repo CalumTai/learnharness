@@ -117,6 +117,35 @@ if (process.argv.includes("--browser-service")) {
 			// Window load is not a DevTools HTTP readiness barrier. Confirm the
 			// endpoint before both production and smoke clients see the handshake.
 			await waitForBrowserService(port, { signal: lifetime.signal });
+			// LOCAL PATCH (practice-orchestrator): vector PDF printing over the
+			// parent IPC channel (Electron's CDP has no Page.printToPDF). The
+			// document is the app's own printable HTML; JavaScript stays off.
+			process.on("message", (msg) => {
+				if (!msg || msg.type !== "lh-print-pdf" || typeof msg.id !== "string") return;
+				void (async () => {
+					const fs = require("node:fs");
+					const os = require("node:os");
+					const pathMod = require("node:path");
+					const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "lh-print-"));
+					const htmlFile = pathMod.join(dir, "doc.html");
+					let printWin;
+					try {
+						fs.writeFileSync(htmlFile, String(msg.html ?? ""));
+						printWin = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+						printWin.webContents.on("will-navigate", (e) => e.preventDefault());
+						await printWin.loadFile(htmlFile);
+						const pdf = await printWin.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, pageSize: "A4" });
+						const out = pathMod.join(dir, "out.pdf");
+						fs.writeFileSync(out, pdf);
+						process.send?.({ type: "lh-print-pdf-done", id: msg.id, path: out });
+					} catch (err) {
+						process.send?.({ type: "lh-print-pdf-done", id: msg.id, error: String(err?.message ?? err) });
+					} finally {
+						try { printWin?.destroy(); } catch {}
+						try { fs.rmSync(htmlFile, { force: true }); } catch {}
+					}
+				})();
+			});
 			if (!lifetime.signal.aborted) console.log(`BROWSER_SERVICE_CDP ${port}`);
 		} catch (err) {
 			if (lifetime.signal.aborted) return; // Parent disconnect is normal.
@@ -770,6 +799,20 @@ async function main() {
 		process.on("exit", () => phone.shutdown());
 		setTimeout(() => phone.resume(), 4000);
 	}
+	// LOCAL PATCH (practice-orchestrator): open a generated paper / answer
+	// key / marked scan in the default PDF app, or show it in Finder. Only
+	// files under <data>/practice/<folder>/papers/<paper>/.
+	ipcMain.handle("lh:practice-file", async (event, req) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		const ok = (x) => typeof x === "string" && /^[A-Za-z0-9_-]+$/.test(x);
+		const name = req?.name;
+		if (!ok(req?.folder) || !ok(req?.paper) || typeof name !== "string" || !/^[A-Za-z0-9_-]+\.pdf$/.test(name)) throw new Error("Invalid practice file.");
+		const file = path.join(DATA_DIR(), "practice", req.folder, "papers", req.paper, name);
+		if (!fs.existsSync(file)) throw new Error("That file no longer exists.");
+		if (req.reveal) { shell.showItemInFolder(file); return { ok: true }; }
+		const error = await shell.openPath(file);
+		return error ? { error } : { ok: true };
+	});
 	ipcMain.handle("lh:phone", async (event, op) => {
 		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
 		if (!phone) return { unavailable: "Phone mode works in the installed app, not in development mode." };

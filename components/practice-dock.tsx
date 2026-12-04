@@ -39,7 +39,11 @@ export interface PracticeDockProps {
 	problemCallId: string;
 	/** The pose's arguments — only the statement is the learner's (the
 	 *  mode badge would edge toward announcing the target; dropped). */
-	input: { statement: string };
+	input: { statement: string; difficulty?: number };
+	/** LOCAL PATCH (practice-orchestrator): e.g. "Problem 3 of 8" in a drill. */
+	label?: string;
+	/** LOCAL PATCH (practice-orchestrator): a drill: add problems like this one. Resolves to a confirmation line. */
+	onDrillAsk?: (kind: "more" | "easier" | "harder") => Promise<string>;
 	/** Collapse state, owned by the DockOverlay. */
 	expanded: boolean;
 	onExpand: () => void;
@@ -65,7 +69,7 @@ export interface PracticeDockProps {
 	compactionRunning?: boolean;
 }
 
-export function PracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
+export function PracticeDock({ viewReader, problemCallId, label, onDrillAsk, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const [nativeThinking, setNativeThinking] = useState("");
@@ -77,6 +81,17 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 	// the tail, never a stale closure.
 	const thinkingRef = useRef(thinking); thinkingRef.current = thinking;
 	const editRevision = useRef(0);
+	const [askNote, setAskNote] = useState<{ problem: string; text: string } | null>(null);
+	const [asking, setAsking] = useState(false);
+	const ask = async (kind: "more" | "easier" | "harder") => {
+		if (!onDrillAsk || asking) return;
+		setAsking(true);
+		try { setAskNote({ problem: problemCallId, text: await onDrillAsk(kind) }); }
+		catch (error) { setAskNote({ problem: problemCallId, text: (error as Error).message }); }
+		finally { setAsking(false); }
+	};
+	const level = typeof input.difficulty === "number" ? Math.max(1, Math.min(3, Math.round(input.difficulty))) : null;
+	const dots = level ? <span data-testid="problem-difficulty" title={["Easier", "Standard", "Harder"][level - 1]} className="shrink-0 tracking-[0.15em] text-amber-400">{"●".repeat(level)}<span className="text-muted-foreground/40">{"●".repeat(3 - level)}</span></span> : null;
 	useLayoutEffect(() => {
 		if (!viewReader) return;
 		const read = () => thinkingRef.current;
@@ -131,7 +146,8 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 				className="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-left text-sm text-muted-foreground transition-colors hover:text-foreground"
 			>
 				<ChevronRightIcon className="size-4 shrink-0 rotate-90" />
-				<span className="font-medium">Problem</span>
+				<span className="shrink-0 font-medium">{label ?? "Problem"}</span>
+				{dots}
 				<span className="min-w-0 flex-1 truncate">{input.statement}</span>
 			</button>
 		);
@@ -147,11 +163,24 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 			    markdown + LaTeX rendered, capped by the measured column
 			    (--dock-max-h; the old fixed 40vh cut long problems short). */}
 			<div data-dock-scroll-area="" className="max-h-[var(--dock-max-h,40vh)] overflow-y-auto px-4 pt-3 pb-2">
-				<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Problem</div>
+				<div className="mb-1 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground"><span>{label ?? "Problem"}</span>{dots}</div>
 				<div className="lh-prose text-[15px]">
 					<ToolContentResponse>{input.statement}</ToolContentResponse>
 				</div>
 			</div>
+
+			{onDrillAsk && (
+				<div data-testid="drill-asks" className="flex flex-wrap items-center gap-1.5 px-4 pb-2 text-xs">
+					{([["more", "More like this"], ["easier", "Easier"], ["harder", "Harder"]] as const).map(([kind, text]) => (
+						<button key={kind} type="button" disabled={asking} onClick={() => void ask(kind)} data-testid={`drill-ask-${kind}`}
+							title={kind === "more" ? "Add 3 more problems like this one" : `Add 3 problems like this one, a step ${kind === "easier" ? "easier" : "harder"}`}
+							className="rounded-full border border-border/70 px-2.5 py-1 text-muted-foreground transition-colors hover:border-amber-400/60 hover:text-foreground disabled:opacity-50">
+							{kind === "more" ? "+ " : kind === "easier" ? "↓ " : "↑ "}{text}
+						</button>
+					))}
+					{askNote && askNote.problem === problemCallId && <span className="text-muted-foreground">{askNote.text}</span>}
+				</div>
+			)}
 
 			{customInput?.editor}
 
