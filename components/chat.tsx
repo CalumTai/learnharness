@@ -1,7 +1,7 @@
 "use client";
 
 import { ThreadProposalCard, changeOrchestration, useOrchestration } from "@/components/folder-orchestration";
-import { PracticeFilesCard, PracticeMapCard } from "@/components/exam-practice-cards";
+import { PracticeFilesCard, PracticeMapCard, PracticeTaskPanel } from "@/components/exam-practice-cards";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { flushSync } from "react-dom";
@@ -2629,6 +2629,8 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
+			{/* LOCAL PATCH (practice-orchestrator): the exam-practice task list. */}
+			<PracticeTaskPanel chatId={chatId} />
 		</div>
 		)}
 		</CitationActionsContext.Provider>
