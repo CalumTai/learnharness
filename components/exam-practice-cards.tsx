@@ -34,16 +34,16 @@ export function PracticeFilesCard({ part }: { part: { output?: unknown; state?: 
 		window.open(url(name), "_blank", "noopener");
 	};
 	return (
-		<div data-testid="practice-files" className="my-3 rounded-xl border border-amber-400/30 bg-card/60 p-3">
+		<div data-testid="practice-files" className="my-3 rounded-xl border border-warning/30 bg-card/60 p-3">
 			<div className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted-foreground">
-				<FileTextIcon aria-hidden="true" className="size-3.5 text-amber-400" />
+				<FileTextIcon aria-hidden="true" className="size-3.5 text-warning" />
 				<span className="normal-case tracking-normal text-foreground">{files.title}</span>
 				{files.mode === "ipad" && <span className="normal-case tracking-normal text-muted-foreground/70">· iPad paper</span>}
 			</div>
 			<div className="mt-2 flex flex-wrap items-center gap-1.5">
 				{files.files.map((f, i) => (
 					<button key={f.name} type="button" onClick={() => void open(f.name)}
-						className={cn("rounded-md px-2.5 py-1 text-xs transition-colors", i === 0 ? "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25" : "border border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground")}>
+						className={cn("rounded-md px-2.5 py-1 text-xs transition-colors", i === 0 ? "bg-warning/15 text-warning hover:bg-warning/25" : "border border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground")}>
 						{f.label}
 					</button>
 				))}
@@ -60,7 +60,7 @@ export function PracticeFilesCard({ part }: { part: { output?: unknown; state?: 
 }
 
 function scoreColor(score: number) {
-	return score < 40 ? "bg-red-500/70" : score < 65 ? "bg-amber-500/70" : score < 85 ? "bg-lime-500/60" : "bg-emerald-500/70";
+	return score < 40 ? "bg-error/70" : score < 65 ? "bg-warning/70" : score < 85 ? "bg-success/60" : "bg-success";
 }
 
 /** The weakness map + the next days of the plan, live from the server. */
@@ -82,9 +82,9 @@ export function PracticeMapCard({ chatId }: { chatId: string }) {
 	const topics = [...state.topics].sort((a, b) => a.score - b.score);
 	const plan = state.plan.filter((d) => d.date >= today).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3);
 	return (
-		<div data-testid="practice-map" className="my-3 rounded-xl border border-amber-400/30 bg-card/60 p-3">
+		<div data-testid="practice-map" className="my-3 rounded-xl border border-warning/30 bg-card/60 p-3">
 			<div className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted-foreground">
-				<GraduationCapIcon aria-hidden="true" className="size-3.5 text-amber-400" />
+				<GraduationCapIcon aria-hidden="true" className="size-3.5 text-warning" />
 				<span>Weakness map</span>
 				{days !== null && <span className="normal-case tracking-normal text-muted-foreground/80">· {days > 0 ? `${days} day${days === 1 ? "" : "s"} to ${state.exam?.name ?? "the exam"}` : days === 0 ? "exam today" : "exam passed"}</span>}
 			</div>
