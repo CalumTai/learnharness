@@ -201,13 +201,13 @@ export function annotationSvg(annotations: Annotation[], vw: number, vh: number)
 	void vh;
 	return annotations.map((a) => {
 			const x = (a.x / 100) * vw, y = (a.y / 100) * vh, s = ((a.size ?? 8) / 100) * vw;
-			const red = `stroke="#d40000" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"`;
+			const pen = (w: number) => `stroke="#d40000" fill="none" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"`, red = pen(5);
 			const label = a.text ? `<text x="${x + 26}" y="${y + 10}" font-size="26" fill="#d40000" font-family="Bradley Hand, Comic Sans MS, cursive">${esc(a.text)}</text>` : "";
 			switch (a.kind) {
 				case "tick": return `<path d="M${x - 18},${y} L${x - 4},${y + 16} L${x + 22},${y - 22}" ${red}/>${label}`;
 				case "cross": return `<path d="M${x - 16},${y - 16} L${x + 16},${y + 16} M${x + 16},${y - 16} L${x - 16},${y + 16}" ${red}/>${label}`;
-				case "circle": return `<ellipse cx="${x}" cy="${y}" rx="${s / 2}" ry="${s / 3.2}" ${red} stroke-width="4"/>${a.text ? `<text x="${x + s / 2 + 8}" y="${y + 8}" font-size="24" fill="#d40000" font-family="Bradley Hand, Comic Sans MS, cursive">${esc(a.text)}</text>` : ""}`;
-				case "underline": return `<path d="M${x},${y} q${s / 4},6 ${s / 2},0 t${s / 2},0" ${red} stroke-width="4"/>${a.text ? `<text x="${x}" y="${y + 30}" font-size="24" fill="#d40000" font-family="Bradley Hand, Comic Sans MS, cursive">${esc(a.text)}</text>` : ""}`;
+				case "circle": return `<ellipse cx="${x}" cy="${y}" rx="${s / 2}" ry="${s / 3.2}" ${pen(4)}/>${a.text ? `<text x="${x + s / 2 + 8}" y="${y + 8}" font-size="24" fill="#d40000" font-family="Bradley Hand, Comic Sans MS, cursive">${esc(a.text)}</text>` : ""}`;
+				case "underline": return `<path d="M${x},${y} q${s / 4},6 ${s / 2},0 t${s / 2},0" ${pen(4)}/>${a.text ? `<text x="${x}" y="${y + 30}" font-size="24" fill="#d40000" font-family="Bradley Hand, Comic Sans MS, cursive">${esc(a.text)}</text>` : ""}`;
 				case "score": return `<text x="${x}" y="${y}" font-size="40" font-weight="bold" fill="#d40000" font-family="Bradley Hand, Comic Sans MS, cursive">${esc(a.text ?? "")}</text>`;
 				case "note": default: {
 					const words = (a.text ?? "").split(/\s+/);

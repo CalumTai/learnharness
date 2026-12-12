@@ -1,6 +1,7 @@
 import { courseSideSectionsFor, drillSectionsFor, practiceSectionsFor } from "./practice.ts";
 import { extendDrill } from "./orchestration.ts";
 import { practiceHandlersFor } from "./practice-tools.ts";
+import { practiceFolderOfChat, saveDrillCards, viewDrillWork } from "./practice-cards.ts";
 import { practiceOrchestratorTools } from "../agent/tools/practice-orchestrator.ts";
 import { askOrchestratorFromChat, linkContextFor, messageOrchestratorFromChat, messageSessionFromChat, readSessionFromChat } from "./orchestration-link.ts";
 import { manageFoldersFromChat, moveSessionFromChat, orchestrationContextFor, saveFolderSettingsFromChat, startThreadFromChat } from "./orchestration.ts";
@@ -775,6 +776,7 @@ export async function handleChatInput(
 					askOrchestrator: (input: { question: string }) => askOrchestratorFromChat(chatId, input),
 					messageOrchestrator: (input: { message: string }) => messageOrchestratorFromChat(chatId, input),
 					...(isDrill ? { extendDrill: (input: { kind?: "more" | "easier" | "harder"; count?: number }) => extendDrill(chatId, { kind: input.kind ?? "more", count: input.count }).text } : {}),
+					...(isDrill && practiceFolderOfChat(chatId) ? { saveCards: (input: Parameters<typeof saveDrillCards>[1]) => saveDrillCards(chatId, input), viewWork: (input: { problem?: number }) => viewDrillWork(chatId, input) } : {}),
 				} : { messageSession: (input: { session: string; message?: string; brief?: string }) => messageSessionFromChat(chatId, input) }),
 			} } : {}),
 		},

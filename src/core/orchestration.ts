@@ -261,6 +261,9 @@ export const ASK_ORCHESTRATOR_TOOL = "ask_orchestrator";
 export const MESSAGE_ORCHESTRATOR_TOOL = "message_orchestrator";
 // LOCAL PATCH (practice-orchestrator)
 export const EXTEND_DRILL_TOOL = "extend_drill";
+/** LOCAL PATCH (practice-cards). */
+export const SAVE_CARDS_TOOL = "save_question_cards";
+export const VIEW_WORK_TOOL = "view_work";
 
 /** LOCAL PATCH (practice-orchestrator): "more like this" during a drill:
  *  `count` extra problems like problem `like`, at the same / an easier /

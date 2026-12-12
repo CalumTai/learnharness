@@ -1,7 +1,8 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { ASK_ORCHESTRATOR_TOOL, EXTEND_DRILL_TOOL, MESSAGE_ORCHESTRATOR_TOOL, MESSAGE_SESSION_TOOL, READ_SESSION_TOOL } from "../../core/orchestration.ts";
+import { cardItemSchema, markSchema, slowTool } from "./practice-orchestrator.ts";
+import { ASK_ORCHESTRATOR_TOOL, EXTEND_DRILL_TOOL, SAVE_CARDS_TOOL, VIEW_WORK_TOOL, MESSAGE_ORCHESTRATOR_TOOL, MESSAGE_SESSION_TOOL, READ_SESSION_TOOL } from "../../core/orchestration.ts";
 
 /** LOCAL PATCH (orchestrator-link): tools that let a folder's orchestrator
  * and its sessions read each other and exchange notes. The server closes
@@ -15,7 +16,19 @@ export interface LinkCallbacks {
 	messageSession?: (input: { session: string; message?: string; brief?: string }) => string;
 	/** LOCAL PATCH (practice-orchestrator): drill sessions only. */
 	extendDrill?: (input: { kind?: "more" | "easier" | "harder"; count?: number }) => string;
+	/** LOCAL PATCH (practice-cards): drill sessions in an Exam Practice folder. */
+	saveCards?: (input: any) => Promise<string>;
+	viewWork?: (input: { problem?: number }) => Promise<{ text: string; images: { data: string; mimeType: string }[] }>;
 }
+
+const viewWorkSchema = Type.Object({
+	problem: Type.Optional(Type.Integer({ minimum: 1, description: "Problem number in this drill (default the current one)." })),
+});
+const saveCardsSchema = Type.Object({
+	problem: Type.Optional(Type.Integer({ minimum: 1, description: "Problem number in this drill (default the current one)." })),
+	cards: Type.Array(cardItemSchema(false), { minItems: 1 }),
+	annotations: Type.Optional(Type.Array(markSchema, { description: "Your red marks on the handwriting: page as in view_work, x/y percent of the full page from the grid. tick/cross at a line, circle or underline the wrong bit, a short note, the score." })),
+});
 
 function wrap<T>(run: (input: T) => string) {
 	return async (input: T) => {
@@ -80,6 +93,12 @@ export function orchestrationLinkTools(cb: LinkCallbacks): AgentTool<any>[] {
 			parameters: extendDrillSchema,
 			execute: serverExecute(EXTEND_DRILL_TOOL, extendDrillSchema, wrap(cb.extendDrill)),
 		});
+	}
+	if (cb.viewWork && cb.saveCards) {
+		const viewWork = slowTool(VIEW_WORK_TOOL, "See the learner's handwriting for a problem of this drill with a percent grid, to place your marks and cut out each part's working before save_question_cards.", viewWorkSchema, cb.viewWork);
+		const saveCards = slowTool(SAVE_CARDS_TOOL, "Save the question cards for a problem you just marked (right before conclude): one card, or one per self-contained part with the shared setup copied into each. Each card = the question, the learner's handwriting cut to that part with your red marks, and the model answer. The learner flips through them later and exports them as a PDF.", saveCardsSchema, cb.saveCards);
+		if (viewWork) tools.push(viewWork);
+		if (saveCards) tools.push(saveCards);
 	}
 	if (cb.role === "orchestrator" && cb.messageSession) {
 		tools.push({

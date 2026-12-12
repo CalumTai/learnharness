@@ -403,6 +403,7 @@ export function drillSectionsFor(chatId: string, messages: Parameters<typeof pra
 		return `- ${a.count} more like problem ${a.like} (same kind of question, same skills, fresh numbers and setting), ${how}. ${left} of them still to pose.`;
 	}).join("\n")}`);
 	lines.push(`If the learner asks for more of something ("more like this", "harder ones", "two easier ones"), call extend_drill: it adds the problems to the set and the counter. Use it also when they ask to keep going after the last problem.`);
+	lines.push(`Question cards: every problem becomes a review card (question, the learner's handwriting with your marks, model answer) that they flip through before the exam. When you have marked a problem, right before conclude: call view_work to see their handwritten pages with a percent grid, then save_question_cards. Split into one card per part when the parts are self-contained (each answerable on its own); copy the shared setup into each part's question so it reads alone, give that part's model answer only, its marks, and the band of the page its working sits in (work: page, top, bottom). Mark the handwriting like a teacher with annotations: a tick or cross at each line that earns or loses a mark, circle or underline the exact wrong symbol, a short note (a few words) for the fix. Card feedback is one or two short lines with the key point only. Typed-only answers: save the cards without work.`);
 	return [lines.join("\n\n")];
 }
 

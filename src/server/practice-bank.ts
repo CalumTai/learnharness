@@ -241,7 +241,7 @@ const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".
 
 /** One scan file → page images (PNG/JPEG buffers). HEIC/TIFF go through
  * macOS `sips`. */
-async function scanPages(file: string, pages: number[] | undefined, dpi: number): Promise<{ page: number; bytes: Buffer; mime: string }[]> {
+export async function scanPages(file: string, pages: number[] | undefined, dpi: number): Promise<{ page: number; bytes: Buffer; mime: string }[]> {
 	const abs = path.resolve(expand(file));
 	if (!fs.existsSync(abs)) throw new Error(`No such file: ${file}`);
 	const ext = path.extname(abs).toLowerCase();
@@ -263,7 +263,7 @@ async function scanPages(file: string, pages: number[] | undefined, dpi: number)
 }
 
 /** The page with a labelled percent grid on top (for placing marks). */
-async function withGrid(bytes: Buffer, mime: string, extra?: (W: number, H: number) => string): Promise<Buffer> {
+export async function withGrid(bytes: Buffer, mime: string, extra?: (W: number, H: number) => string): Promise<Buffer> {
 	const { width, height } = checkImageDimensions(bytes, mime);
 	const W = 1100, H = Math.round((height / width) * W);
 	const lines: string[] = [];

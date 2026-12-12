@@ -73,6 +73,7 @@ export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 export * from "./orchestration.ts";
 export { practiceStore, paperDir } from "../store/practice.ts";
+export { cardImageFile, exportCardsPdf, fillDrillCards, reviewCard } from "./practice-cards.ts";
 // LOCAL PATCH (graph-groups)
 export { displayGroupsStore } from "../store/display-groups.ts";
 // LOCAL PATCH (send-smoothness)

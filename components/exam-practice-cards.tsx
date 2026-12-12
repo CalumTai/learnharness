@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, FileTextIcon, FolderOpenIcon, GraduationCapIcon } from "lucide-react";
 import { useServerEvent } from "@/components/server-events";
 import { useOrchestration } from "@/components/folder-orchestration";
@@ -243,6 +244,9 @@ export function PracticeTaskPanel({ chatId }: { chatId: string }) {
 		<aside data-testid="practice-task-panel" className="flex w-72 shrink-0 flex-col border-l border-border">
 			<div className="flex h-15 shrink-0 items-center border-b border-border pl-5 pr-3">
 				<span className={cn(LABEL, "flex-1")}>Tasks</span>
+				<Link href={`/practice/${encodeURIComponent(folder)}/cards`} data-testid="practice-cards-link" title="Question cards" className="mr-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+					Cards{state.cards?.length ? <span className="ml-1.5 tabular-nums text-muted-foreground/60">{state.cards.length}</span> : null}
+				</Link>
 				<button type="button" onClick={toggle} title="Hide tasks" aria-label="Hide tasks" className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground">
 					<ChevronRightIcon className="size-4" />
 				</button>

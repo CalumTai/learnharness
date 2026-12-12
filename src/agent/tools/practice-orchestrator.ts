@@ -4,7 +4,7 @@ import { serverExecute, toToolResult } from "../tool-execute.ts";
 import {
 	ASK_COURSE_ORCHESTRATOR_TOOL, COURSE_EVIDENCE_TOOL, MESSAGE_COURSE_ORCHESTRATOR_TOOL, READ_COURSE_SESSION_TOOL,
 	SAVE_EXAM_PROFILE_TOOL, START_PRACTICE_TOOL, UPDATE_PLAN_TOOL, UPDATE_WEAKNESS_MAP_TOOL,
-	SCAN_SOURCES_TOOL, CLASSIFY_SOURCES_TOOL, ADD_QUESTIONS_TOOL, SEARCH_BANK_TOOL, MAKE_PAPER_TOOL, RECORD_ATTEMPT_TOOL, VIEW_SCAN_TOOL,
+	SCAN_SOURCES_TOOL, CLASSIFY_SOURCES_TOOL, ADD_QUESTIONS_TOOL, SEARCH_BANK_TOOL, MAKE_PAPER_TOOL, RECORD_ATTEMPT_TOOL, VIEW_SCAN_TOOL, SAVE_PAPER_CARDS_TOOL,
 } from "../../core/practice-prompt.ts";
 import { MISTAKE_TYPES, PLAN_KINDS, PLAN_STATUSES, QUESTION_ORIGINS, RATINGS, SOURCE_KINDS } from "../../core/practice.ts";
 
@@ -179,6 +179,38 @@ const attemptSchema = Type.Object({
 	}))),
 });
 
+/** LOCAL PATCH (practice-cards): one question card (shared by the drill
+ *  tutor's and the orchestrator's save_question_cards). */
+export const cardItemSchema = (paper: boolean) => Type.Object({
+	...(paper ? { n: Type.Integer({ minimum: 1, description: "The paper's question number." }) } : {}),
+	part: Type.Optional(Type.String({ description: "\"a\", \"b\", … when the card is one self-contained part; omit for the whole question." })),
+	question: Type.String({ description: "The question (or this part) as it reads on its own: copy the shared setup (function, region, given data) into a part's text. Markdown + LaTeX." }),
+	model_answer: Type.String({ description: "The model answer for exactly this question/part, textbook layout, Markdown + LaTeX." }),
+	marks: Type.Number({ description: "Marks the learner got." }),
+	max: Type.Number({ description: "Marks available." }),
+	feedback: Type.String({ description: "One or two short lines: the key point only." }),
+	mistakes: Type.Optional(Type.Array(Type.Object({ type: lit(MISTAKE_TYPES), note: Type.String({ description: "A few words, e.g. \"ε and δ swapped\"." }) }))),
+	work: Type.Optional(Type.Array(Type.Object({
+		page: Type.Integer({ minimum: 1, description: paper ? "Hand-in or scan page number (as in view_scan)." : "Handwritten page number (as in view_work, 1 = first)." }),
+		top: Type.Optional(Type.Number({ minimum: 0, maximum: 100, description: "Where this part's working starts, percent down the page (grid). Default 0." })),
+		bottom: Type.Optional(Type.Number({ minimum: 0, maximum: 100, description: "Where it ends. Default 100." })),
+	}), { description: paper ? "The working for this card. Default: the question's own iPad pages." : "The working for this card. Default: every handwritten page of the problem." })),
+	topic_ids: Type.Optional(Type.Array(Type.String())),
+});
+export const markSchema = Type.Object({
+	page: Type.Integer({ minimum: 1 }),
+	x: Type.Number({ minimum: 0, maximum: 100 }),
+	y: Type.Number({ minimum: 0, maximum: 100 }),
+	kind: lit(["tick", "cross", "circle", "underline", "note", "score"]),
+	text: Type.Optional(Type.String()),
+	size: Type.Optional(Type.Number()),
+});
+const paperCardsSchema = Type.Object({
+	paper_id: Type.String(),
+	attempt_id: Type.Optional(Type.String({ description: "Default the latest attempt." })),
+	cards: Type.Array(cardItemSchema(true), { minItems: 1 }),
+});
+
 export function practiceOrchestratorTools(h: PracticeHandlers): AgentTool<any>[] {
 	return [
 		wrapTool(COURSE_EVIDENCE_TOOL, "The course's evidence: every teaching session's map with how the learner answered the checks on each step, practice-drill outcomes and paper results. With session=… one session in full, including its proposition ids.", evidenceSchema, h.courseEvidence),
@@ -195,6 +227,7 @@ export function practiceOrchestratorTools(h: PracticeHandlers): AgentTool<any>[]
 		wrapTool(SEARCH_BANK_TOOL, "Find bank questions by topic, origin or words.", searchSchema, h.searchBank),
 		slowTool(MAKE_PAPER_TOOL, "Make a timed paper: printable PDF (time box in the right margin of every question, total-time box, working space) plus a separate answer-key PDF; or an iPad paper. Every question needs your worked solution.", paperSchema, h.makePaper),
 		slowTool(VIEW_SCAN_TOOL, "Look at the learner's answers page by page with a percent grid for placing marks: a scan/photo (path), or an iPad hand-in (paper_id) with time stamps, erased ink and a per-question process timeline.", viewSchema, h.viewScan),
+		slowTool(SAVE_PAPER_CARDS_TOOL, "Save question cards for a marked paper (right after record_paper_attempt): per question, or per self-contained part with the shared setup copied in. Each card shows the question, the learner's working cut to that part with your marks on it, and the model answer; the learner flips through them and exports them as a PDF.", paperCardsSchema, h.savePaperCards),
 		slowTool(RECORD_ATTEMPT_TOOL, "Record a marked attempt at a paper: per-question marks, time, mistakes, feedback. With a scan (print) or for an iPad paper (its hand-in is used; times come from the pen clocks), your annotations are drawn onto the pages as a marked PDF.", attemptSchema, h.recordAttempt),
 	].filter((t): t is AgentTool<any> => t !== null);
 }

@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, GraduationCapIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, GraduationCapIcon, LayersIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -1230,6 +1230,18 @@ function SessionsSidebar() {
 								</button>
 							);
 						})()}
+						{orchestration.folders[ctxFolderId]?.role === "practice" && (
+							// LOCAL PATCH (practice-cards): the folder's question cards.
+							<button
+								type="button"
+								data-testid="folder-ctx-question-cards"
+								onClick={() => { const id = ctxFolderId; setCtxFolderId(null); router.push(`/practice/${encodeURIComponent(id)}/cards`); }}
+								className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+							>
+								<LayersIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+								Question cards
+							</button>
+						)}
 						{(() => {
 							// LOCAL PATCH (practice-orchestrator): offered only inside a
 							// course that has its own orchestrator, and only while this

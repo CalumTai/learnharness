@@ -173,6 +173,28 @@ export interface Attempt {
 	annotations?: { page: number; x: number; y: number; kind: "tick" | "cross" | "circle" | "underline" | "note" | "score"; text?: string; size?: number }[];
 }
 
+/** LOCAL PATCH (practice-cards): one practised question (or one
+ *  self-contained part of it) for review: the question, the learner's
+ *  handwriting with the marks on it (cropped image files), the model answer. */
+export interface QuestionCard {
+	id: string;
+	source: { kind: "drill"; chatId: string; title: string; problem: number } | { kind: "paper"; paperId: string; title: string; n: number; attemptId?: string };
+	/** "a", "b", … when the card is one part of a question. */
+	part?: string;
+	question: string;
+	modelAnswer: string;
+	marks: number;
+	max: number;
+	feedback: string;
+	mistakes: { type: MistakeType; note: string }[];
+	/** Image files in practice/<folder>/cards/. */
+	images: string[];
+	topicIds?: string[];
+	createdAt: string;
+	/** The learner's flips: Again (still shaky) / Got it. */
+	review?: { again: number; got: number; last: "again" | "got"; at: string };
+}
+
 export interface PracticeState {
 	version: 1;
 	exam?: ExamProfile;
@@ -182,6 +204,7 @@ export interface PracticeState {
 	bank: BankQuestion[];
 	papers: Paper[];
 	attempts: Attempt[];
+	cards: QuestionCard[];
 }
 
 /** When the exam starts (local time): the profile's date and time, else a
@@ -194,7 +217,7 @@ export function examStart(exam: ExamProfile | undefined): Date | null {
 	return new Date(y, m - 1, d, hh, mm);
 }
 
-export const emptyPractice = (): PracticeState => ({ version: 1, topics: [], plan: [], sources: [], bank: [], papers: [], attempts: [] });
+export const emptyPractice = (): PracticeState => ({ version: 1, topics: [], plan: [], sources: [], bank: [], papers: [], attempts: [], cards: [] });
 
 /** Lenient read: fills missing lists, refuses a different version. */
 export function parsePractice(raw: unknown): PracticeState {
@@ -205,7 +228,7 @@ export function parsePractice(raw: unknown): PracticeState {
 	return {
 		version: 1,
 		...(r.exam && typeof r.exam === "object" ? { exam: r.exam } : {}),
-		topics: list(r.topics), plan: list(r.plan), sources: list(r.sources), bank: list(r.bank), papers: list(r.papers), attempts: list(r.attempts),
+		topics: list(r.topics), plan: list(r.plan), sources: list(r.sources), bank: list(r.bank), papers: list(r.papers), attempts: list(r.attempts), cards: list(r.cards),
 	};
 }
 
@@ -287,5 +310,21 @@ export function practiceStateText(state: PracticeState, today: string): string {
 			return `- ${p.title} (id ${p.id}, ${p.mode}, ${p.questions.length} questions, ${total} marks, ${p.durationMinutes} min, made ${p.createdAt.slice(0, 10)})${att.length ? ` — attempts: ${best.map((b) => `${b}/${total}`).join(", ")}` : " — not attempted yet"}`;
 		}).join("\n")}`);
 	}
+	const cards = cardsStateText(state.cards);
+	if (cards) out.push(cards);
 	return out.join("\n\n");
+}
+
+/** A card's question label: "Problem 3(b)" (drill) or "Q2(a)" (paper). */
+export const cardLabel = (c: QuestionCard) => `${c.source.kind === "drill" ? `Problem ${c.source.problem}` : `Q${c.source.n}`}${c.part ? `(${c.part})` : ""}`;
+/** "D1" for a drill titled "D1 · 5 Dec — …", else the paper's title. */
+export const cardSource = (c: QuestionCard) => c.source.kind === "drill" ? (/^(D\d+)/.exec(c.source.title)?.[1] ?? c.source.title) : c.source.title;
+
+/** For the orchestrator: how many cards, which lost marks, which the learner marked Again. */
+export function cardsStateText(cards: QuestionCard[]): string {
+	if (!cards.length) return "";
+	const lost = cards.filter((c) => c.marks < c.max);
+	const again = cards.filter((c) => c.review?.last === "again");
+	const line = (c: QuestionCard) => `- ${cardSource(c)} ${cardLabel(c)}: ${c.marks}/${c.max}${c.mistakes.length ? ` · ${c.mistakes.map((m) => (m.note ? `${m.type}: ${m.note}` : m.type)).join("; ")}` : ""}${c.topicIds?.length ? ` · topics ${c.topicIds.join(", ")}` : ""}${c.review ? ` · flips: again ${c.review.again}, got it ${c.review.got}` : ""}`;
+	return `## Question cards\n${cards.length} cards, ${lost.length} with lost marks.${again.length ? `\nMarked "Again" by the learner (still shaky: build these into the next drills and papers):\n${again.slice(-15).map(line).join("\n")}` : ""}${lost.length ? `\nLost marks (most recent):\n${lost.filter((c) => c.review?.last !== "again").slice(-12).map(line).join("\n")}` : ""}`;
 }

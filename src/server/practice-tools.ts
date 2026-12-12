@@ -3,6 +3,7 @@ import {
 	saveExamProfileFromChat, startPracticeFromChat, updatePlanFromChat, updateWeaknessMapFromChat,
 } from "./practice.ts";
 import { addQuestionsFromChat, classifySourcesFromChat, makePaperFromChat, recordAttemptFromChat, scanSourcesFromChat, searchBankFromChat, viewScanFromChat } from "./practice-bank.ts";
+import { savePaperCards } from "./practice-cards.ts";
 import type { PracticeHandlers } from "../agent/tools/practice-orchestrator.ts";
 
 /** LOCAL PATCH (practice-orchestrator): the Exam Practice Orchestrator's
@@ -24,5 +25,6 @@ export function practiceHandlersFor(chatId: string, kick: (chatId: string, promp
 		makePaper: (i) => makePaperFromChat(chatId, i),
 		viewScan: (i) => viewScanFromChat(chatId, i),
 		recordAttempt: (i) => recordAttemptFromChat(chatId, i),
+		savePaperCards: (i) => savePaperCards(chatId, i),
 	};
 }

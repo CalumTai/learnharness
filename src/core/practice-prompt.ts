@@ -17,11 +17,12 @@ export const SEARCH_BANK_TOOL = "search_question_bank";
 export const MAKE_PAPER_TOOL = "make_paper";
 export const RECORD_ATTEMPT_TOOL = "record_paper_attempt";
 export const VIEW_SCAN_TOOL = "view_scan";
+export const SAVE_PAPER_CARDS_TOOL = "save_question_cards";
 
 export const PRACTICE_TOOL_NAMES = [
 	COURSE_EVIDENCE_TOOL, READ_COURSE_SESSION_TOOL, ASK_COURSE_ORCHESTRATOR_TOOL, MESSAGE_COURSE_ORCHESTRATOR_TOOL,
 	SAVE_EXAM_PROFILE_TOOL, UPDATE_WEAKNESS_MAP_TOOL, UPDATE_PLAN_TOOL, START_PRACTICE_TOOL,
-	SCAN_SOURCES_TOOL, CLASSIFY_SOURCES_TOOL, ADD_QUESTIONS_TOOL, SEARCH_BANK_TOOL, MAKE_PAPER_TOOL, RECORD_ATTEMPT_TOOL, VIEW_SCAN_TOOL,
+	SCAN_SOURCES_TOOL, CLASSIFY_SOURCES_TOOL, ADD_QUESTIONS_TOOL, SEARCH_BANK_TOOL, MAKE_PAPER_TOOL, RECORD_ATTEMPT_TOOL, VIEW_SCAN_TOOL, SAVE_PAPER_CARDS_TOOL,
 ] as const;
 
 export const PRACTICE_ORCHESTRATOR_PROMPT = `# You are this course's Exam Practice Orchestrator
@@ -74,4 +75,8 @@ export const PRACTICE_BANK_PROMPT = `# The question bank and papers
 - Print mode: the learner uploads a scan or photos (or gives the file path). Look at every page with ${VIEW_SCAN_TOOL} (it shows each page with a coordinate grid). Mark each question like the exam's marker would, read the handwritten times, and classify each mistake: concept, setup, algebra, careless, incomplete, time, presentation. Note questions they got right but slowly.
 - Then call ${RECORD_ATTEMPT_TOOL} with marks, times, mistakes, feedback and annotations (tick, cross, circle, underline or a short note at a grid position on a page). It draws your marks onto the scan and returns the marked PDF's link.
 - iPad mode: a message starting "📄 Handed in" is sent automatically the moment the learner taps Hand in paper: start marking at once, no questions first. Also when the learner says they handed in (or the practice state lists an unmarked iPad hand-in), call ${VIEW_SCAN_TOOL} with paper_id: it shows their pages with paper-clock time stamps where they (re)started writing, red dashed boxes where they erased ink, and a per-question process timeline (time vs the mark-rate budget, question order, long pauses and where they happened, crossings-out). Mark as above, then ${RECORD_ATTEMPT_TOOL} with paper_id (no scan; page = the hand-in page number; times are filled from the pen clocks). Give feedback on their process too: where they stalled, what they rewrote, whether time went where the marks are.
-- Afterwards: update the weakness map, plan follow-up drills aimed at the exact mistakes, re-plan.`;
+- Right after ${RECORD_ATTEMPT_TOOL}, save the question cards with ${SAVE_PAPER_CARDS_TOOL}: one card per question, or one per part when the parts are self-contained (each part answerable on its own). A part's card repeats the shared setup (the function, the region, the given data) in its question text so it reads on its own, gives that part's model answer only, its marks, and the band of the page its working sits in (page = hand-in/scan page number as in ${VIEW_SCAN_TOOL}, top/bottom in percent from the grid). Your annotations are drawn on automatically. Feedback on a card: one or two short lines, the key point only.
+- Afterwards: update the weakness map, plan follow-up drills aimed at the exact mistakes, re-plan.
+
+## Question cards
+The practice state lists the learner's question cards: the ones with lost marks and the ones they flipped to "Again" (still shaky). Use them when you plan: retest Again cards and repeated mistake types cold in the next drills (say which card in the brief) and put questions like them into the next papers.`;

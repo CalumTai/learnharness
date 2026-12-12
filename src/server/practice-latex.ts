@@ -16,7 +16,7 @@ import { execFile } from "node:child_process";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { math } from "micromark-extension-math";
 import { mathFromMarkdown } from "mdast-util-math";
-import type { Attempt, Paper } from "../core/practice.ts";
+import { cardLabel, cardSource, type Attempt, type Paper, type QuestionCard } from "../core/practice.ts";
 
 type Node = { type: string; value?: string; depth?: number; ordered?: boolean; start?: number | null; children?: Node[] };
 
@@ -24,12 +24,13 @@ type Node = { type: string; value?: string; depth?: number; ordered?: boolean; s
 const UNICODE_MATH: Record<string, string> = {
 	"≤": "\\le", "≥": "\\ge", "≠": "\\ne", "≈": "\\approx", "≡": "\\equiv", "±": "\\pm", "∓": "\\mp", "×": "\\times", "÷": "\\div", "·": "\\cdot",
 	"∞": "\\infty", "∂": "\\partial", "∇": "\\nabla", "∫": "\\int", "∬": "\\iint", "∭": "\\iiint", "∮": "\\oint", "∑": "\\sum", "∏": "\\prod", "√": "\\sqrt",
-	"→": "\\to", "←": "\\leftarrow", "↦": "\\mapsto", "⇒": "\\Rightarrow", "⇔": "\\Leftrightarrow", "∈": "\\in", "∉": "\\notin", "⊂": "\\subset", "⊆": "\\subseteq",
+	"→": "\\to", "←": "\\leftarrow", "↦": "\\mapsto", "⇒": "\\Rightarrow", "⇔": "\\Leftrightarrow", "↔": "\\leftrightarrow", "∖": "\\setminus", "∥": "\\parallel", "⊥": "\\perp", "⊇": "\\supseteq", "⊃": "\\supset", "∈": "\\in", "∉": "\\notin", "⊂": "\\subset", "⊆": "\\subseteq",
 	"∪": "\\cup", "∩": "\\cap", "∅": "\\emptyset", "∀": "\\forall", "∃": "\\exists", "ℝ": "\\mathbb{R}", "ℕ": "\\mathbb{N}", "ℤ": "\\mathbb{Z}", "ℚ": "\\mathbb{Q}", "ℂ": "\\mathbb{C}",
 	"α": "\\alpha", "β": "\\beta", "γ": "\\gamma", "δ": "\\delta", "ε": "\\varepsilon", "ζ": "\\zeta", "η": "\\eta", "θ": "\\theta", "ι": "\\iota", "κ": "\\kappa",
 	"λ": "\\lambda", "μ": "\\mu", "ν": "\\nu", "ξ": "\\xi", "π": "\\pi", "ρ": "\\rho", "σ": "\\sigma", "τ": "\\tau", "φ": "\\varphi", "χ": "\\chi", "ψ": "\\psi", "ω": "\\omega",
 	"Γ": "\\Gamma", "Δ": "\\Delta", "Θ": "\\Theta", "Λ": "\\Lambda", "Π": "\\Pi", "Σ": "\\Sigma", "Φ": "\\Phi", "Ψ": "\\Psi", "Ω": "\\Omega",
-	"²": "^{2}", "³": "^{3}", "°": "^{\\circ}", "′": "'", "−": "-", "…": "\\ldots", "⋯": "\\cdots",
+	"²": "^{2}", "³": "^{3}", "⁰": "^{0}", "¹": "^{1}", "⁴": "^{4}", "⁵": "^{5}", "⁶": "^{6}", "⁷": "^{7}", "⁸": "^{8}", "⁹": "^{9}", "ⁿ": "^{n}", "ᵐ": "^{m}",
+	"₀": "_{0}", "₁": "_{1}", "₂": "_{2}", "₃": "_{3}", "₄": "_{4}", "ₘ": "_{m}", "ₙ": "_{n}", "°": "^{\\circ}", "′": "'", "−": "-", "…": "\\ldots", "⋯": "\\cdots",
 };
 const UNICODE_RE = new RegExp(`[${Object.keys(UNICODE_MATH).join("")}]`, "g");
 const mathUnicode = (s: string) => s.replace(UNICODE_RE, (c) => `${UNICODE_MATH[c]}\u0001`).replace(/\u0001(?=[}^_])/g, "").replace(/\u0001/g, " ");
@@ -42,7 +43,8 @@ export function texText(s: string): string {
 		.replace(/~/g, "\\textasciitilde{}").replace(/\^/g, "\\textasciicircum{}")
 		.replace(/\u0000/g, "\\textbackslash{}")
 		.replace(/[<>|]/g, (c) => `$${c === "|" ? "\\vert" : c}$`)
-		.replace(UNICODE_RE, (c) => `$${UNICODE_MATH[c]}$`);
+		// \sqrt needs an argument: a lone √ in text is \surd.
+		.replace(UNICODE_RE, (c) => `$${c === "√" ? "\\surd" : UNICODE_MATH[c]}$`);
 }
 
 function toTex(node: Node): string {
@@ -330,6 +332,59 @@ ${scans.length ? `${scans.map((f) => String.raw`\newpage\begin{center}\includegr
 \newpage
 {\Large\bfseries Feedback by question}\par
 ${questions}` : questions}
+\end{document}
+`;
+}
+
+/** Question cards for the phone: A5, one card per page. A quiet grey line
+ *  ("D1 · Problem 3(b) · 4/5"), the question, the learner's marked
+ *  handwriting (images), the key points, the model answer. */
+export function cardsTex(cards: QuestionCard[], opts: { title: string; hideAnswers: boolean; has: (file: string) => boolean; plain?: Set<string> }): string {
+	const fmt = (n: number) => String(Math.round(n * 10) / 10);
+	const body = cards.map((c) => {
+		// A card whose maths would not typeset is shown as its source text.
+		const plain = opts.plain?.has(c.id) ?? false;
+		// (anything pdflatex has no glyph for becomes "?").
+		const safe = (t: string) => plain ? texText(t).replace(/[^\n\x20-\x7e\u00a0-\u00ff\u2013\u2014\u2018\u2019\u201c\u201d]/g, "?") : texText(t);
+		const md = plain ? (t: string) => `{\\ttfamily\\small ${safe(t).replace(/\n+/g, "\\par ")}}` : mdToTex;
+		const solution = plain ? md : (t: string) => layoutSolution(mdToTex(t));
+		const head = `${texText(cardSource(c))} \\textperiodcentered{} ${texText(cardLabel(c))} \\textperiodcentered{} ${c.marks < c.max ? "\\color{markred}" : ""}${fmt(c.marks)}/${fmt(c.max)}`;
+		const images = c.images.filter(opts.has);
+		const points = [...c.mistakes.map((m) => m.note ? `\\item ${safe(m.note)}` : ""), ...(c.feedback && !c.mistakes.some((m) => m.note) ? [`\\item ${md(c.feedback).replace(/\n{2,}/g, " ")}`] : [])].filter(Boolean);
+		return String.raw`\newpage
+{\footnotesize\color{black!55}${head}\par}\vspace{1mm}
+${md(c.question)}
+\cardlabel{Your work}
+${images.length ? images.map((f) => `\\work{${f}}`).join("\n") : "{\\small\\color{black!50}No handwriting.}\\par"}
+${points.length ? `{\\small\\color{black!75}\\begin{itemize}\\setlength{\\itemsep}{1pt}\n${points.join("\n")}\n\\end{itemize}}` : ""}
+${opts.hideAnswers ? "" : String.raw`\cardlabel{Model answer}
+${solution(c.modelAnswer)}`}`;
+	}).join("\n");
+	return String.raw`\documentclass[10pt,a5paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage[a5paper,top=10mm,bottom=12mm,left=10mm,right=10mm]{geometry}
+\definecolor{rule}{gray}{0.8}
+\definecolor{markred}{RGB}{200,0,0}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 2pt}
+\allowdisplaybreaks
+\pagestyle{plain}
+\newcommand\cardlabel[1]{\par\vspace{3mm}{\color{rule}\hrule}\vspace{1.5mm}{\scriptsize\color{black!55}\MakeUppercase{#1}\par}\vspace{0.5mm}}
+\newenvironment{solpart}[1]{\begin{list}{}{\setlength{\leftmargin}{7mm}\setlength{\labelwidth}{6mm}\setlength{\labelsep}{1mm}\setlength{\itemsep}{0pt}\setlength{\parsep}{5pt plus 2pt}\setlength{\topsep}{3pt}}\item[\textbf{#1}\hfill]}{\end{list}}
+\newcommand\solmarks[1]{\unskip\nobreak\hfill\penalty50\hskip1em\null\nobreak\hfill\mbox{\small\color{black!60}[#1]}}
+\newcommand\parttotal[1]{\ignorespaces}
+\newlength\lhroom
+\newcommand\work[1]{\par\setlength\lhroom{\dimexpr\pagegoal-\pagetotal-2\baselineskip\relax}\ifdim\lhroom<0.3\textheight\newpage\setlength\lhroom{0.95\textheight}\fi\ifdim\lhroom>0.95\textheight\setlength\lhroom{0.95\textheight}\fi\noindent\includegraphics[width=\linewidth,height=\lhroom,keepaspectratio]{#1}\par}
+\begin{document}
+\thispagestyle{empty}
+{\Large ${texText(opts.title)}\par}\vspace{1mm}
+{\small\color{black!55}${cards.length} card${cards.length === 1 ? "" : "s"} \textperiodcentered{} ${cards.filter((c) => c.marks < c.max).length} with lost marks}\par
+${body}
 \end{document}
 `;
 }
