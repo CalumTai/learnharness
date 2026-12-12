@@ -85,6 +85,8 @@ declare global {
 			subscriptions?: NativeSubscriptionControlBridge;
 			/** Handy / Wispr Flow dictation hand-off (local Intel-build patch). */
 			wispr?: { available: () => Promise<string | false>; start: () => Promise<boolean>; stop: () => Promise<boolean>; engines?: () => Promise<string[]>; use?: (name: string) => Promise<string | false> };
+			/** LOCAL PATCH (open-in-new-window): show a session in its own window (or focus the one showing it). */
+			openChatWindow?: (chatId: string) => Promise<void>;
 			expandWindow: () => void;
 			/** Native chrome follows the active theme (theme wave): main sets
 			 *  themeSource and repaints the window background / overlay. */
@@ -307,6 +309,13 @@ function sessionMetaBase(chat: ChatListItem): string {
 	return timeAgo(chat.updatedAt);
 }
 
+/** LOCAL PATCH (open-in-new-window): an app window on the desktop, a new tab
+ *  in a plain browser (phone mode included). */
+function openInNewWindow(id: string) {
+	if (window.lh?.openChatWindow) void window.lh.openChatWindow(id).catch((error) => console.error("open in new window failed:", error));
+	else window.open(`/chat/${id}`, "_blank", "noopener");
+}
+
 /**
  * One session row: the status spinner (only while working), then title +
  * state-aware meta. Exported for render tests — pure function of the
@@ -327,7 +336,7 @@ export function SessionRow({
 	chat: ChatListItem;
 	compact?: boolean;
 	active: boolean;
-	onOpen: () => void;
+	onOpen: (e: React.MouseEvent<HTMLButtonElement>) => void;
 	/** Folder depth in the sidebar tree (0 = unfiled). */
 	depth?: number;
 	/** Keyboard-cycle highlight (shortcut wave A: Alt+↑/↓ + Alt+Enter) —
@@ -815,7 +824,9 @@ function SessionsSidebar() {
 							compact={compactSessionList}
 							active={pathname === `/chat/${c.id}`}
 							kbdSelected={kbdId === c.id}
-							onOpen={() => {
+							onOpen={(e) => {
+								// ⌘-click (Ctrl elsewhere; on a Mac that is a right-click).
+								if (e.metaKey || e.ctrlKey) { openInNewWindow(c.id); return; }
 								setKbdIndex(null);
 								router.push(`/chat/${c.id}`);
 							}}
@@ -1125,6 +1136,17 @@ function SessionsSidebar() {
 						    hairline — the block is info + a stateful affordance, the
 						    actions above it. Fetched on menu open (the block mounts WITH
 						    the menu); 409 = benign. Renders nothing on a failed read. */}
+						<button
+							type="button"
+							data-testid="ctx-open-window"
+							onClick={() => {
+								openInNewWindow(ctxChatId);
+								setCtxChatId(null);
+							}}
+							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+						>
+							Open in New Window
+						</button>
 						<button
 							type="button"
 							data-testid="ctx-rename"

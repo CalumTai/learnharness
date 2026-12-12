@@ -24,7 +24,7 @@
  *     would shadow every settings-page key change until restart.
  */
 
-const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, nativeTheme, screen, session, shell, dialog } = require("electron");
 const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
@@ -167,7 +167,7 @@ if (process.argv.includes("--browser-service")) {
 		app.quit();
 	} else {
 		app.on("second-instance", () => {
-			const win = BrowserWindow.getAllWindows()[0];
+			const win = currentWindow();
 			if (win) {
 				if (win.isMinimized()) win.restore();
 				win.focus();
@@ -346,8 +346,10 @@ function openExternalLink(target) {
  *    default, we do not);
  *  - will-navigate pinned to the app origin; window.open always denied —
  *    external links go to the real browser via shell.openExternal, for
- *    http, https and mailto only (openExternalLink). */
-function createWindow(url, beforeLoad) {
+ *    http, https and mailto only (openExternalLink); the app's own
+ *    /chat/<id> pages get an ordinary app window instead (openChatWindow).
+ *  `overrides` (secondary windows only): bounds and zoom web preferences. */
+function createWindow(url, beforeLoad, { webPreferences, ...overrides } = {}) {
 	const win = new BrowserWindow({
 		width: 1440,
 		height: 900,
@@ -379,6 +381,7 @@ function createWindow(url, beforeLoad) {
 			nodeIntegration: false,
 			...(process.env.LH_DEV_URL ? { additionalArguments: ["--lh-web-subscriptions"] } : {}),
 			preload: path.join(__dirname, "preload.cjs"),
+			...webPreferences,
 		},
 		// Live-resize + first-paint flash (owner, 2026-09-17): during a resize
 		// the native window surface changes size before Chromium's compositor
@@ -398,6 +401,7 @@ function createWindow(url, beforeLoad) {
 		// IPC widens the window back to that threshold.
 		minWidth: 640,
 		minHeight: 600,
+		...overrides,
 	});
 
 	trustedAppWindows.add(win);
@@ -429,7 +433,8 @@ function createWindow(url, beforeLoad) {
 		}
 	});
 	win.webContents.setWindowOpenHandler(({ url: target }) => {
-		openExternalLink(target);
+		if (chatIdOf(target, allowedOrigin())) openChatWindow(target, win);
+		else openExternalLink(target);
 		return { action: "deny" };
 	});
 
@@ -454,6 +459,57 @@ function createWindow(url, beforeLoad) {
 
 	win.once("ready-to-show", () => win.show());
 	return win;
+}
+
+/* ── Session windows (LOCAL PATCH: open-in-new-window) ─────────────────── */
+
+/** The window a menu command acts on. */
+function currentWindow() {
+	return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+}
+
+/** The session id of an app /chat/<id> URL, else null. */
+function chatIdOf(target, origin) {
+	try {
+		const parsed = new URL(target);
+		return parsed.origin === origin ? /^\/chat\/([A-Za-z0-9_-]+)$/.exec(parsed.pathname)?.[1] ?? null : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Show a session in a window of its own. A window other than `opener` that
+ *  already shows it is focused instead. Windows move between sessions as the
+ *  learner clicks around, so each one's live URL is the record of what it
+ *  shows; there is no id → window map to go stale. */
+function openChatWindow(target, opener) {
+	const { origin } = new URL(target);
+	const id = chatIdOf(target, origin);
+	const existing = id !== "new" && [...trustedAppWindows].find((win) =>
+		win !== opener && !win.isDestroyed() && chatIdOf(win.webContents.getURL(), origin) === id);
+	if (existing) {
+		if (existing.isMinimized()) existing.restore();
+		// Still loading its first paint: ready-to-show shows and focuses it.
+		if (existing.isVisible()) existing.focus();
+		return existing;
+	}
+	// Cascade from the opener, back to the screen's corner when that would
+	// run past the edge.
+	const from = opener.getNormalBounds();
+	const area = screen.getDisplayMatching(from).workArea;
+	const width = Math.min(from.width, area.width);
+	const height = Math.min(from.height, area.height);
+	const step = (start, size, areaStart, areaSize) =>
+		start + 28 + size <= areaStart + areaSize ? start + 28 : areaStart;
+	return createWindow(target, undefined, {
+		x: step(from.x, width, area.x, area.width),
+		y: step(from.y, height, area.y, area.height),
+		width,
+		height,
+		// Chromium shares zoom between windows on one origin. Isolated keeps
+		// this window's zoom its own; it starts at the opener's.
+		webPreferences: { zoomMode: "isolated", zoomFactor: opener.webContents.getZoomFactor() },
+	});
 }
 
 /* ── Zoom (owner round 7, 2026-10-05): ⌘±/⌘0 as an OWNED ladder ──────────
@@ -611,7 +667,7 @@ function setupAutoUpdater() {
  * request until React subscribes, including when all macOS windows closed. */
 function checkForUpdatesFromMenu() {
 	try {
-		const win = BrowserWindow.getAllWindows()[0] ?? reopenWindow?.();
+		const win = currentWindow() ?? reopenWindow?.();
 		if (win) {
 			if (win.isMinimized()) win.restore();
 			win.focus();
@@ -628,6 +684,7 @@ function checkForUpdatesFromMenu() {
 }
 
 function zoomStep(win, dir) {
+	if (!win) return; // every window closed, the Mac menu still there
 	const current = win.webContents.getZoomFactor();
 	const next =
 		dir > 0
@@ -637,6 +694,7 @@ function zoomStep(win, dir) {
 }
 
 function applyZoom(win, factor) {
+	if (!win) return;
 	factor = Math.min(2, Math.max(0.75, factor)); // ladder clamps; ⌘0 = 1
 	win.webContents.setZoomFactor(factor);
 	win.webContents.send("lh:zoom", factor);
@@ -673,17 +731,17 @@ function installMenu() {
 				{
 					label: "Actual Size",
 					accelerator: "CommandOrControl+0",
-					click: () => applyZoom(BrowserWindow.getAllWindows()[0], 1),
+					click: () => applyZoom(currentWindow(), 1),
 				},
 				{
 					label: "Zoom In",
 					accelerator: "CommandOrControl+Plus",
-					click: () => zoomStep(BrowserWindow.getAllWindows()[0], +1),
+					click: () => zoomStep(currentWindow(), +1),
 				},
 				{
 					label: "Zoom Out",
 					accelerator: "CommandOrControl+-",
-					click: () => zoomStep(BrowserWindow.getAllWindows()[0], -1),
+					click: () => zoomStep(currentWindow(), -1),
 				},
 				{ type: "separator" },
 				{ role: "togglefullscreen" },
@@ -928,6 +986,14 @@ async function main() {
 		const { x, y, width, height } = win.getBounds();
 		const target = SIDEBAR_AUTOCLOSE;
 		if (width < target) win.setBounds({ x, y, width: target, height });
+	});
+	// LOCAL PATCH (open-in-new-window): the renderer names a session, never a URL.
+	ipcMain.handle("lh:open-chat-window", (event, chatId) => {
+		const win = BrowserWindow.fromWebContents(event.sender);
+		if (!trustedAppWindows.has(win) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		const target = `${new URL(url).origin}/chat/${chatId}`;
+		if (typeof chatId !== "string" || chatIdOf(target, new URL(url).origin) !== chatId) throw new Error("Invalid session.");
+		openChatWindow(target, win);
 	});
 	// The renderer reports every appearance write (and the record on load):
 	// the chrome follows without a restart.

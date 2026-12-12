@@ -63,6 +63,7 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		restore() { this.minimized = false; }
 		focus() { this.focused = true; }
 		show() {}
+		static getFocusedWindow() { return null; }
 		static getAllWindows() {
 			if (enumerationFails) throw new Error("window enumeration failed");
 			return windows;

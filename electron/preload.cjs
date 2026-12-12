@@ -100,6 +100,8 @@ contextBridge.exposeInMainWorld("lh", {
 		start: () => ipcRenderer.invoke("lh:phone", "start"),
 		stop: () => ipcRenderer.invoke("lh:phone", "stop"),
 	},
+	// LOCAL PATCH (open-in-new-window): a session id only, never a URL.
+	openChatWindow: (chatId) => ipcRenderer.invoke("lh:open-chat-window", chatId),
 	expandWindow: () => ipcRenderer.send("lh:expand-window"),
 	setAppearance: (a) => ipcRenderer.send("lh:appearance", a),
 	onZoom: (cb) => {
