@@ -18,7 +18,7 @@ export type CliEvent =
 	| { type: "assistantError"; error: string; text: string }
 	| { type: "resultError"; text: string }
 	| { type: "resultSuccess" }
-	| { type: "toolResults"; ids: string[] };
+	| { type: "toolResults"; ids: string[]; texts?: Record<string, string> };
 
 type RawUsage = {
 	input_tokens?: number | null;
@@ -181,7 +181,15 @@ export function parseCliLine(text: string): CliEvent | null {
 		case "user": {
 			const blocks = Array.isArray(line.message?.content) ? line.message.content : [];
 			const ids = blocks.flatMap((block) => block.type === "tool_result" && typeof block.tool_use_id === "string" ? [block.tool_use_id] : []);
-			return ids.length ? { type: "toolResults", ids } : null;
+			// Local patch (cli-refusal-recovery): keep the CLI's own answer text so a refused call can be explained.
+			const texts: Record<string, string> = {};
+			for (const block of blocks) {
+				if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+				const content = (block as { content?: unknown }).content;
+				texts[block.tool_use_id] = typeof content === "string" ? content
+					: Array.isArray(content) ? content.map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")).join("") : "";
+			}
+			return ids.length ? { type: "toolResults", ids, texts } : null;
 		}
 
 		case "result":

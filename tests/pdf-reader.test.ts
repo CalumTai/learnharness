@@ -127,6 +127,35 @@ describe("pdf-reader source paths", () => {
 });
 
 describe("pdf-reader loop (faux engine)", () => {
+	// Local patch (cli-refusal-recovery)
+	it("retries a step after a Claude CLI refusal instead of crashing the reader", async () => {
+		const engine = fauxEngine([
+			fauxAssistantMessage([fauxToolCall("pdf_extract", { pages: "1" }, { id: "x1" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("Brief from page 1 (p. 1)."),
+		]);
+		const real = engine.streamFn;
+		let calls = 0;
+		engine.streamFn = ((...args: Parameters<typeof real>) => {
+			calls++;
+			if (calls === 2) throw new Error("claude CLI refused a harness tool call before MCP admission (pdf_render {} -> boom)");
+			return real(...args);
+		}) as typeof real;
+		const activity: string[] = [];
+		const result = await runPdfReaderAgent({ path: FIXTURE, question: "Read page one" }, { engine, onActivity: (l) => activity.push(l) });
+		assert.equal(result.brief, "Brief from page 1 (p. 1).");
+		assert.equal(calls, 3);
+		assert.ok(activity.some((l) => /retrying after a Claude CLI hiccup/.test(l)));
+	});
+
+	it("does not retry ordinary model errors", async () => {
+		const engine = fauxEngine([]);
+		let calls = 0;
+		engine.streamFn = (() => { calls++; throw new Error("rate limited"); }) as typeof engine.streamFn;
+		const result = await runPdfReaderAgent({ path: FIXTURE, question: "x" }, { engine });
+		assert.match(result.brief, /^PDF failed: the reader crashed — rate limited/);
+		assert.equal(calls, 1);
+	});
+
 	it("continues past fourteen tool turns to the natural final brief", async () => {
 		const engine = fauxEngine([
 			fauxAssistantMessage([fauxToolCall("pdf_extract", { pages: "1" }, { id: "read" })], { stopReason: "toolUse" }),

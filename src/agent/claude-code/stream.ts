@@ -682,8 +682,11 @@ class ClaudeProcess implements LiveProcess {
 		const event = parseCliLine(line);
 		if (!event) return;
 		if (event.type === "toolResults") {
-			if (event.ids.some((id) => this.sourceCalls.some((call) => call.id === id))) {
-				this.fail("claude CLI refused a harness tool call before MCP admission");
+			const refused = event.ids.filter((id) => this.sourceCalls.some((call) => call.id === id));
+			if (refused.length > 0) {
+				const detail = refused.map((id) => { const call = this.sourceCalls.find((c) => c.id === id)!; return `${call.name} ${JSON.stringify(call.arguments)} -> ${(event.texts?.[id] ?? "").slice(0, 300)}`; }).join("; ");
+				console.error("[claude-code] CLI refused harness tool call(s):", detail);
+				this.fail(`claude CLI refused a harness tool call before MCP admission (${detail})`);
 			}
 			return;
 		}

@@ -217,17 +217,32 @@ export async function runPdfReaderAgent(
 
 	try {
 		for (let iteration = 0; maxIterations === undefined || iteration < maxIterations; iteration++) {
-			const result = await streamOnce(
-				streamEngine,
-				INSTRUCTIONS,
-				messages,
-				toolDeclarations,
-				sessionId,
-				reasoning,
-				opts.abortSignal,
-				opts.chatId ? providerEventObserver(opts.chatId, "job:pdfReader") : undefined,
-				capture,
-			);
+			// Local patch (cli-refusal-recovery): a Claude Code CLI hiccup (it answered a
+			// tool call itself, or moved on without admitting one) used to kill the whole
+			// reader. Nothing from the failed call ran, so retry the step on a fresh CLI
+			// process (the provider replays the history) before giving up.
+			let result: AssistantMessage | undefined;
+			for (let attempt = 1; ; attempt++) {
+				try {
+					result = await streamOnce(
+						streamEngine,
+						INSTRUCTIONS,
+						messages,
+						toolDeclarations,
+						sessionId,
+						reasoning,
+						opts.abortSignal,
+						opts.chatId ? providerEventObserver(opts.chatId, "job:pdfReader") : undefined,
+						capture,
+					);
+					break;
+				} catch (err) {
+					if (attempt >= CLI_RETRY_ATTEMPTS || !isRetryableCliError(err) || opts.abortSignal?.aborted) throw err;
+					console.warn(`[pdf-reader] retrying step after CLI error (attempt ${attempt}):`, err instanceof Error ? err.message : err);
+					opts.onActivity?.(`retrying after a Claude CLI hiccup (${attempt}/${CLI_RETRY_ATTEMPTS - 1})`);
+					await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+				}
+			}
 			// Money channel: each iteration is one model call.
 			opts.onUsage?.(result.usage);
 			messages = [...messages, result];
@@ -376,6 +391,16 @@ export async function runPdfReaderAgent(
 }
 
 // ─── small helpers ───────────────────────────────────────────────────────────
+
+/** Tries per step for a Claude Code CLI protocol error (local patch cli-refusal-recovery). */
+const CLI_RETRY_ATTEMPTS = 3;
+
+/** CLI protocol errors where nothing from the failed call was executed, so
+ *  the same step can safely run again on a fresh CLI process. */
+function isRetryableCliError(err: unknown): boolean {
+	if (!(err instanceof Error) || err.name === "AbortError") return false;
+	return /^claude CLI (refused a harness tool call|moved on (while|without)|called a tool from a response|emitted an invalid tool batch|compatibility error: MCP call does not match)/.test(err.message);
+}
 
 /** Parse a page spec into concrete page numbers, capped. */
 function specNumbers(spec: string, cap: number): number[] {
