@@ -173,6 +173,10 @@ if (process.argv.includes("--browser-service")) {
 				win.focus();
 			}
 		});
+		// LOCAL PATCH (window-connections): Chromium allows 6 connections per host
+		// for ALL windows together, and every window keeps one open (two while the
+		// tutor replies), so a handful of windows would stall every request.
+		app.commandLine.appendSwitch("ignore-connections-limit", "127.0.0.1,localhost");
 		main();
 	}
 }
