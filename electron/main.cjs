@@ -218,8 +218,19 @@ function freePort(preferred = 0) {
 
 /** LOCAL PATCH (keep-drafts): browser storage belongs to one origin, port
  *  included, so a random port every launch threw away unsent drafts and view
- *  preferences at each restart. Taken port (another copy running): random. */
+ *  preferences at each restart. After a quick quit and reopen the previous
+ *  server can hold the port for some seconds: wait for it. Still taken
+ *  (another copy running): random. */
 const APP_PORT = 47913;
+async function appPort(tries = 40) {
+	for (; tries > 0; tries--) {
+		const port = await freePort(APP_PORT);
+		if (port === APP_PORT) return port;
+		await new Promise((resolve) => setTimeout(resolve, 250));
+	}
+	log(`port ${APP_PORT} stayed busy; using a random one (unsent drafts are hidden until the next start)`);
+	return freePort();
+}
 
 /** BYOK keys: auth.json in userData, flat {VAR: value} map, 0600 —
  *  SERVER-MANAGED since the auth-keys wave (2026-09-19). This shell no
@@ -788,7 +799,7 @@ async function main() {
 	// spawn, no packaging, full HMR. The rest of this shell still applies
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
-	const url = devUrl ?? `http://127.0.0.1:${await freePort(APP_PORT)}`;
+	const url = devUrl ?? `http://127.0.0.1:${await appPort()}`;
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
 		const ownedOrigin = new URL(url).origin;
