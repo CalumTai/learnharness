@@ -96,6 +96,8 @@ export function processSummary(paper: Paper, timeline: IpadTimeline): string {
 	lines.push(`Paper clock = time since the learner tapped Start on the paper (or their first stroke). Total pen time ${clock(totalSeconds * 1000)} of ${paper.durationMinutes}:00 allowed. Question order: ${order.map((n) => `Q${n}`).join(" → ") || "n/a"}.`);
 	const hidden = timeline.events.filter((e) => e.type === "hidden").length;
 	if (hidden) lines.push(`The pad went to the background ${hidden} time(s) (clocks paused meanwhile).`);
+	const paused = timeline.events.filter((e) => e.type === "pause").length;
+	if (paused) lines.push(`The learner paused the paper ${paused} time(s) (every clock stopped, questions hidden).`);
 	for (const pq of paper.questions) {
 		const q = timeline.questions.find((x) => x.n === pq.n);
 		const expected = (paper.durationMinutes * 60 * pq.marks) / totalMarks;
@@ -106,8 +108,8 @@ export function processSummary(paper: Paper, timeline: IpadTimeline): string {
 		const away: [number, number][] = [];
 		let leftAt: number | null = null;
 		for (const e of ev) {
-			if (e.type === "leave" || e.type === "hidden") leftAt = e.t;
-			else if ((e.type === "open" || e.type === "visible") && leftAt !== null) { away.push([leftAt, e.t]); leftAt = null; }
+			if (e.type === "leave" || e.type === "hidden" || e.type === "pause") leftAt = e.t;
+			else if ((e.type === "open" || e.type === "visible" || e.type === "resume") && leftAt !== null) { away.push([leftAt, e.t]); leftAt = null; }
 		}
 		const pauses: string[] = [];
 		for (let i = 1; i < strokes.length; i++) {
