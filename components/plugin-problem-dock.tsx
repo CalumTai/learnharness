@@ -5,6 +5,7 @@ import { clonePluginQuestionJson, freezePluginQuestionValue, pluginQuestionOccur
   type ChatInput, type PluginProblemSnapshot, type PluginProblemMountContext, type PluginSubmissionOccurrence } from "@/src/core";
 import { PracticeDock } from "./practice-dock";
 import type { PluginProblemDraft } from "./session-core";
+import { draftSlot, useKeptDraft, writeOwnedDraft } from "./kept-drafts";
 import type { ProblemRendererRegistration } from "./plugin-manager";
 import { createProblemEditorLease, type ProblemEditorLease } from "./plugin-question-editor";
 import { ownPluginQuestionKeys } from "./plugin-question-keys";
@@ -50,6 +51,10 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
     return () => { if (owner.current === read) owner.current = null; };
   });
   useLayoutEffect(() => { props.viewReader?.changed?.(); }, [props.viewReader, draft.submission, draft.thinking, failed, available, registration]);
+  // LOCAL PATCH (keep-drafts): before the editor below mounts from the draft.
+  const slot = draftSlot(chatId, "plugin-problem");
+  useKeptDraft<PluginProblemDraft>(slot, key, draft.submission.status === "empty" && !draft.thinking ? null : { submission: draft.submission, thinking: draft.thinking },
+    saved => { Object.assign(draft, saved); render(); });
   const sameLease = !!lease.current && !!registration && owner.current === registration && ownerKey.current === key;
   const mountRegistration = ((reconciliation === "ready" && ready && available) || (sameLease && (reconciliation !== "ready" || available))) ? registration : undefined;
   useEffect(() => {
@@ -93,6 +98,8 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
     const accepted = () => {
       if (current.current.key === before.key && thinkingRevision.current === revision && before.draft.thinking === captured) {
         if (clearThinking) clearThinking(captured); else { before.draft.thinking = ""; render(); }
+        // The dock may already be unmounted (session switched while sending).
+        writeOwnedDraft(slot, before.key, { submission: before.draft.submission, thinking: "" });
       }
     };
     try {

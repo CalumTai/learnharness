@@ -201,16 +201,21 @@ process.on("uncaughtException", (err) => {
 /** A free TCP port (listen(0) → the kernel assigns one). The close→spawn
  *  race is theoretical; localhost ports are rarely contended, and a failed
  *  spawn surfaces in the health check with the child's stderr in the log. */
-function freePort() {
+function freePort(preferred = 0) {
 	return new Promise((resolve, reject) => {
 		const srv = net.createServer();
-		srv.listen(0, "127.0.0.1", () => {
+		srv.listen(preferred, "127.0.0.1", () => {
 			const { port } = srv.address();
 			srv.close(() => resolve(port));
 		});
-		srv.on("error", reject);
+		srv.on("error", (error) => preferred ? resolve(freePort()) : reject(error));
 	});
 }
+
+/** LOCAL PATCH (keep-drafts): browser storage belongs to one origin, port
+ *  included, so a random port every launch threw away unsent drafts and view
+ *  preferences at each restart. Taken port (another copy running): random. */
+const APP_PORT = 47913;
 
 /** BYOK keys: auth.json in userData, flat {VAR: value} map, 0600 —
  *  SERVER-MANAGED since the auth-keys wave (2026-09-19). This shell no
@@ -779,7 +784,7 @@ async function main() {
 	// spawn, no packaging, full HMR. The rest of this shell still applies
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
-	const url = devUrl ?? `http://127.0.0.1:${await freePort()}`;
+	const url = devUrl ?? `http://127.0.0.1:${await freePort(APP_PORT)}`;
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
 		const ownedOrigin = new URL(url).origin;

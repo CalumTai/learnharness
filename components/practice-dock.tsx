@@ -10,6 +10,7 @@ import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput } from "@/components/path-input";
+import { useKeptDraft, writeOwnedDraft } from "@/components/kept-drafts";
 import type { PrepareThinkingSubmission } from "./plugin-submission-adapters";
 import { cn } from "@/lib/utils";
 
@@ -47,6 +48,8 @@ export interface PracticeDockProps {
 	/** Collapse state, owned by the DockOverlay. */
 	expanded: boolean;
 	onExpand: () => void;
+	/** LOCAL PATCH (keep-drafts): where unsent working is kept. */
+	draftSlot?: string;
 	/** text — POST {type:"thinking"} (one lane; the register is read from the text). */
 	onSubmit: (text: string) => void;
 	onPrepareSubmission?: PrepareThinkingSubmission;
@@ -69,7 +72,7 @@ export interface PracticeDockProps {
 	compactionRunning?: boolean;
 }
 
-export function PracticeDock({ viewReader, problemCallId, label, onDrillAsk, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
+export function PracticeDock({ viewReader, problemCallId, label, onDrillAsk, input, expanded, onExpand, draftSlot, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const [nativeThinking, setNativeThinking] = useState("");
@@ -81,6 +84,10 @@ export function PracticeDock({ viewReader, problemCallId, label, onDrillAsk, inp
 	// the tail, never a stale closure.
 	const thinkingRef = useRef(thinking); thinkingRef.current = thinking;
 	const editRevision = useRef(0);
+	const draftOwner = `${problemCallId}:${input.statement}`;
+	useKeptDraft<string>(draftSlot, draftOwner, nativeThinking || null, (saved) => { thinkingRef.current = saved; setNativeThinking(saved); });
+	// Sent: drop it here too, since the acceptance can land after this dock unmounted.
+	const clearSent = () => { thinkingRef.current = ""; setThinking(""); if (draftSlot) writeOwnedDraft(draftSlot, draftOwner, null); };
 	const [askNote, setAskNote] = useState<{ problem: string; text: string } | null>(null);
 	const [asking, setAsking] = useState(false);
 	const ask = async (kind: "more" | "easier" | "harder") => {
@@ -119,14 +126,13 @@ export function PracticeDock({ viewReader, problemCallId, label, onDrillAsk, inp
 			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput)) return;
 			let capturedRevision = editRevision.current;
 			prepare(() => { capturedRevision = editRevision.current; return customInput ? thinkingRef.current : thinkingRef.current.trim(); }, captured => {
-				if (editRevision.current === capturedRevision && (customInput ? thinkingRef.current : thinkingRef.current.trim()) === captured) { thinkingRef.current = ""; setThinking(""); }
+				if (editRevision.current === capturedRevision && (customInput ? thinkingRef.current : thinkingRef.current.trim()) === captured) clearSent();
 			});
 			return;
 		}
 		const text = thinkingRef.current.trim();
 		if (text.length === 0) return;
-		thinkingRef.current = "";
-		setThinking("");
+		clearSent();
 		onSubmit(text);
 	};
 

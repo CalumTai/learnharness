@@ -85,6 +85,7 @@ import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal, type Pl
 import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
+import { draftSlot, readDraftText, readOwnedDraft, writeDraftText, writeOwnedDraft } from "./kept-drafts";
 import { SessionFind } from "@/components/session-find";
 import { SessionMessageNavigation } from "@/components/session-navigation";
 import { SelectionToolbar } from "@/components/selection-toolbar";
@@ -713,25 +714,32 @@ export function Chat({
 			for (const unsubscribe of unsubscribes) unsubscribe();
 		};
 	}, [controller, expandByDefault]);
+	// LOCAL PATCH (keep-drafts): which question the reading field belongs to.
+	const readingOwnerRef = useRef<string | null>(null);
 	const applyReadingThinking = useCallback((v: string) => {
 		readingThinkingRef.current = v;
-	}, []);
+		if (readingOwnerRef.current) writeOwnedDraft(draftSlot(chatId, "reading"), readingOwnerRef.current, v || null);
+	}, [chatId]);
 	const clearReadingThinking = useCallback(() => {
 		readingThinkingRef.current = "";
+		writeDraftText(draftSlot(chatId, "reading"), "");
 		setReadingThinkingSeed((previous) => ({ ...previous, value: "", revision: previous.revision + 1 }));
-	}, []);
+	}, [chatId]);
 	const pendingQuestionId = pendingPlugin ? pluginQuestionOccurrenceKey(pendingPlugin.occurrence) : pending?.key ?? null;
 	useLayoutEffect(() => {
 		// Different calls never share a draft; a failed submission of THIS
 		// call restores the reading channel alongside the form's snapshot.
-		const value = pendingPlugin ? pluginQuestionDraft(pendingPlugin).readingThinking : pendingQuestionId ? questionDraft(pendingQuestionId)?.readingThinking ?? "" : "";
+		readingOwnerRef.current = pendingQuestionId;
+		const kept = pendingQuestionId ? readOwnedDraft<string>(draftSlot(chatId, "reading"), pendingQuestionId) ?? "" : "";
+		if (pendingPlugin && kept && !pluginQuestionDraft(pendingPlugin).readingThinking) pluginQuestionDraft(pendingPlugin).readingThinking = kept;
+		const value = pendingPlugin ? pluginQuestionDraft(pendingPlugin).readingThinking : pendingQuestionId ? questionDraft(pendingQuestionId)?.readingThinking ?? kept : "";
 		readingThinkingRef.current = value;
 		setReadingThinkingSeed((previous) =>
 			previous.questionId === pendingQuestionId && previous.value === value
 				? previous
 				: { questionId: pendingQuestionId, value, revision: previous.revision + 1 },
 		);
-	}, [pendingQuestionId, questionDraft, pluginQuestionDraft]);
+	}, [chatId, pendingQuestionId, questionDraft, pluginQuestionDraft]);
 
 	// The phase at every message (one linear fold): the transcript draws a
 	// color-coded dotted divider at each boundary; the header chip reads the
@@ -754,14 +762,8 @@ export function Chat({
 	const composerEditRevision = useRef(0);
 	// LOCAL PATCH (send-smoothness): an unsent draft survives switching
 	// sessions or reloading, per session, like a messaging app.
-	const draftKey = `lh.draft.${chatId}`;
-	const saveDraftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const persistDraft = useCallback((v: string) => {
-		if (saveDraftTimer.current) clearTimeout(saveDraftTimer.current);
-		saveDraftTimer.current = setTimeout(() => {
-			try { if (v.trim()) localStorage.setItem(draftKey, v); else localStorage.removeItem(draftKey); } catch { /* storage unavailable */ }
-		}, 300);
-	}, [draftKey]);
+	const draftKey = draftSlot(chatId);
+	const persistDraft = useCallback((v: string) => writeDraftText(draftKey, v), [draftKey]);
 	const applyText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
 		setComposerDraftRevision((revision) => revision + 1);
@@ -772,8 +774,7 @@ export function Chat({
 		persistDraft(v);
 	}, [persistDraft]);
 	useEffect(() => {
-		let saved: string | null = null;
-		try { saved = localStorage.getItem(draftKey); } catch { /* storage unavailable */ }
+		const saved = readDraftText(draftKey);
 		if (saved && !textRef.current) applyText(saved);
 		// Only on mount for this session.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3209,6 +3210,7 @@ export function DockOverlay({
 									hasPendingInput={onBuiltinPendingInput}
 									preparing={preparing}
 									initialDraft={initialQuestionDraft}
+									draftSlot={draftSlot(chatId, "question")}
 									onSaveDraft={onSaveQuestionDraft}
 									workingRef={workingRef}
 									onEscape={dictationCancel}
@@ -3223,6 +3225,7 @@ export function DockOverlay({
 								<PracticeDock
 									viewReader={practiceViewReader}
 									problemCallId={practice.toolCallId}
+									draftSlot={draftSlot(chatId, "problem")}
 									label={problemLabel}
 									onDrillAsk={drillAsk}
 									input={practice.input as { statement: string; difficulty?: number }}

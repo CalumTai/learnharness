@@ -8,6 +8,7 @@ import type { QuestionRendererRegistration } from "./plugin-manager";
 import { usePlugins } from "./plugins";
 import { QuestionDockBar } from "./question-dock";
 import { PathInput } from "./path-input";
+import { draftSlot, useKeptDraft } from "./kept-drafts";
 import { finishDictation, joinDictation, usePluginQuestionDictationTarget } from "./dictation";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -56,6 +57,10 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 	}, [viewReader]);
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, draft.answer, draft.thinking, draft.readingThinking, failed, available, registration]);
 	const key = pluginQuestionOccurrenceKey(snapshot.occurrence);
+	// LOCAL PATCH (keep-drafts): before the editor below mounts from the draft.
+	useKeptDraft<Pick<PluginQuestionDraft, "answer" | "thinking">>(draftSlot(chatId, "plugin-answer"), key,
+		draft.answer.status === "empty" && !draft.thinking ? null : { answer: draft.answer, thinking: draft.thinking },
+		(saved) => { Object.assign(draft, saved); render(); });
 	const canonicalReady = reconciliation === "ready";
 	// Unknown availability during reconciliation is not revocation. Retain
 	// only an already-admitted generation with the same live registration;

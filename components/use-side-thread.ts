@@ -3,6 +3,7 @@
 /** #451's single floating/docked companion, backed by #487's durable service.
  * Closing detaches a view; messages are already saved, and returning can
  * subscribe to a still-running answer. No close-time commits or tutor notes. */
+import { draftSlot, readDraftText, writeDraftText } from "./kept-drafts";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { serializeCitation, sideSegmentId, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
 import { useServerEvent, useServerResync } from "./server-events";
@@ -77,11 +78,24 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; requestId: string } | null>(null);
 	const drafts = useRef(new Map<string, string>());
 	const [, syncExternalDraft] = useState(0);
-	const draftFor = useCallback((threadId: string) => drafts.current.get(threadId) ?? "", []);
+	// LOCAL PATCH (keep-drafts): kept per teaching segment, because a side
+	// chat nobody asked anything in yet gets a new id on every open.
+	const slotFor = useCallback((threadId: string) => {
+		const segment = stateRef.current?.threadId === threadId ? stateRef.current.segmentId : threadsRef.current.find((entry) => entry.id === threadId)?.anchor.messageId;
+		return segment ? draftSlot(chatId, `side.${segment}`) : null;
+	}, [chatId]);
+	const draftFor = useCallback((threadId: string) => {
+		const known = drafts.current.get(threadId);
+		if (known !== undefined) return known;
+		const slot = slotFor(threadId);
+		return slot ? readDraftText(slot) : "";
+	}, [slotFor]);
 	const saveDraft = useCallback((threadId: string, text: string, notify = false) => {
 		drafts.current.set(threadId, text);
+		const slot = slotFor(threadId);
+		if (slot) writeDraftText(slot, text);
 		if (notify) syncExternalDraft((revision) => revision + 1);
-	}, []);
+	}, [slotFor]);
 	const adopt = useCallback((thread: SideChatThread) => {
 		revision.current++;
 		setThreads((current) => current.some((entry) => entry.id === thread.id)

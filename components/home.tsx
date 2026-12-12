@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
@@ -17,6 +17,7 @@ import { SidebarToggle } from "@/components/sidebar";
 import { StatsBar } from "@/components/stats-bar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { PathInput } from "@/components/path-input";
+import { draftSlot, readDraftText, writeDraftText } from "@/components/kept-drafts";
 import { AttachFilesButton } from "@/components/attach-files-button";
 import { SessionStarter } from "@/components/start-session";
 import type { TurnUsage } from "@/src/core";
@@ -27,6 +28,8 @@ import type { TurnUsage } from "@/src/core";
  * under the header and the new-session dock, both of which float over it
  * with no gradient scrims. Sessions live in the toggleable sidebar.
  */
+const HOME_DRAFT = draftSlot("new", "home");
+
 export function Home({
 	initialConfigured,
 	rendering = true,
@@ -50,6 +53,12 @@ export function Home({
 	 * dictation flush lands via setState, invisible to a closure that
 	 * waited through `await finish()`. Kept current at every write. */
 	const topicRef = useRef("");
+	// LOCAL PATCH (keep-drafts): an unsent first message survives leaving.
+	const applyTopic = (v: string) => { topicRef.current = v; setTopic(v); writeDraftText(HOME_DRAFT, v); };
+	useLayoutEffect(() => {
+		const saved = readDraftText(HOME_DRAFT);
+		if (saved && !topicRef.current) { topicRef.current = saved; setTopic(saved); }
+	}, []);
 	// First-run gate (model-slots wave, owner 2026-09-20): chats cannot
 	// start until the user has picked all three slots — no defaults for
 	// 33 providers. The dock shows the CTA while unconfigured; submitting
@@ -64,8 +73,7 @@ export function Home({
 		// `await finish()` sees the dictated tail.
 		append: (t) => {
 			const v = joinDictation(topicRef.current, t);
-			topicRef.current = v;
-			setTopic(v);
+			applyTopic(v);
 		},
 	});
 	const [busy, setBusy] = useState(false);
@@ -158,6 +166,7 @@ export function Home({
 				...(mode === "practice" ? { kind: "practice" } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
 			}, fetch, JSON.stringify(catalog?.slots.strong));
+			writeDraftText(HOME_DRAFT, "");
 			router.push(target);
 		} catch {
 			startingRef.current = false;
@@ -256,8 +265,7 @@ export function Home({
 						ref={topicInputRef}
 						value={topic}
 						onValueChange={(value) => {
-							topicRef.current = value;
-							setTopic(value);
+							applyTopic(value);
 						}}
 						defaultDropTarget
 						onKeyDown={(e) => {

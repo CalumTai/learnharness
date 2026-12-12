@@ -9,6 +9,7 @@ import { buttonKeepsNativeEnter, useEnterSubmits } from "@/components/enter-subm
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput, pathInputClassName } from "@/components/path-input";
+import { useKeptDraft } from "@/components/kept-drafts";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { QuestionPreview } from "@/components/question-preview";
@@ -193,6 +194,8 @@ export interface QuestionDockProps {
 	preparing?: boolean;
 	/** Restore only this call's unconfirmed submission after recovery. */
 	initialDraft?: QuestionFormDraft;
+	/** LOCAL PATCH (keep-drafts): where unsent answers are kept. */
+	draftSlot?: string;
 	onSaveDraft?: (draft: QuestionFormDraft) => void;
 	/** Escape in a question field stops dictation (STT wave) — threaded
 	 *  from the page that owns the dictation hook. */
@@ -235,6 +238,7 @@ export function QuestionDock({
 	hasPendingInput,
 	preparing,
 	initialDraft,
+	draftSlot,
 	onSaveDraft,
 	onEscape,
 	phase = "probe",
@@ -295,6 +299,7 @@ export function QuestionDock({
 					hasPendingInput={hasPendingInput}
 					preparing={preparing}
 					initialDraft={initialDraft}
+					draftSlot={draftSlot}
 					onSaveDraft={onSaveDraft}
 					onEscape={onEscape}
 					workingRef={workingRef}
@@ -390,6 +395,7 @@ function QuestionDockForm({
 	hasPendingInput,
 	preparing,
 	initialDraft,
+	draftSlot,
 	onSaveDraft,
 	onEscape,
 	dictationClaim = true,
@@ -479,6 +485,19 @@ function QuestionDockForm({
 	// deliberate (the same number, the same meaning). The dock unmounts
 	// between questions, so each question starts fresh at 50.
 	const [confIdx, setConfIdx] = useState<number>(initialDraft?.confidenceIndex ?? DEFAULT_CONFIDENCE_INDEX);
+	// LOCAL PATCH (keep-drafts): the half-written answer survives leaving the session.
+	const untouched = !sel.selected.size && !sel.otherSelected && !sel.dontKnow && !thinking && !other && !text && confIdx === DEFAULT_CONFIDENCE_INDEX;
+	useKeptDraft<Omit<QuestionFormDraft, "selection"> & { selection: Omit<DockSelection, "selected"> & { selected: number[] } }>(
+		draftSlot, `${toolCallId}:${input.question}`,
+		untouched ? null : { selection: { ...sel, selected: [...sel.selected] }, thinking, other, text, confidenceIndex: confIdx },
+		(saved) => {
+			setSel({ ...saved.selection, selected: new Set(saved.selection.selected) });
+			thinkingTextRef.current = saved.thinking; setThinking(saved.thinking);
+			answerTextRef.current = saved.text; setText(saved.text);
+			setOther(saved.other);
+			setConfIdx(saved.confidenceIndex);
+		},
+	);
 	const selectMode: SelectMode = qd.mode === "multi-select" ? "multi-select" : "single-select";
 
 	// The PRIMARY dictation input (owner, STT round 1): while a question
